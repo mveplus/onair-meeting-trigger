@@ -13,7 +13,7 @@ extension/         The MV3 extension (this is what ships)
   manifest.json    MV3 manifest — `version` here is the source of truth for releases
   background.js    Service worker: tab detection + trigger dispatch
   shared.js        Pure helpers shared by background.js + options.js (no browser
-                   globals at import time — the only file the test suite imports)
+                   globals at import time)
   popup.{html,js}  Toolbar popup UI
   options.{html,js} Settings page (endpoints, sign config). options.html loads
                    options.js as `type="module"` so it can import shared.js.
@@ -51,7 +51,12 @@ docs/, resources/  Documentation and store assets
 - **Credentials never sync.** Tokens (`localToken`, `cloudToken`,
   `basicAuth.pass`, `Authorization`/`X-API-Token` headers) live in
   `chrome.storage.local` via `extractSecrets`/`applySecrets`; only the sanitized
-  config goes to `chrome.storage.sync`. Exports run through `redactSecrets`.
+  config goes to `chrome.storage.sync`. Exports and the
+  diagnostics **Copy report** run through `redactSecrets`, which additionally
+  swaps secrets embedded in URLs/bodies (ntfy topic, Telegram bot token, Teams
+  webhook path, body tokens) for `YOUR_*` placeholders. Those embedded ones
+  *do* still sync: moving them would blank the target on the user's other
+  browsers.
 - **Privacy:** the meeting URL is gated by `includeMeetingUrl` (default off) via
   `meetingUrlForVars` — off sends the **origin only** (no meeting ID), on sends
   the full URL.
@@ -72,15 +77,21 @@ docs/, resources/  Documentation and store assets
   `/api/status` on the LAN (`readIotLocalMode` + `parseDeviceMode`) and falls
   back to the cloud bridge's shadow read (`readIotCloudMode` → `GET ?thing=…` →
   `parseCloudStateMode`) when off-network; drift via `reconcileDrift`.
-  `reconcilePass()` runs only on `reason === "alarm"`. While this browser
-  is OFF the heartbeat holds (`heartbeatShouldFire`): it only retries a
-  target whose own OFF failed (`trackOffFailures` → `offFailed` in
-  storage.session), so an idle browser can't switch off a sign another
+  `reconcilePass()` runs only on `reason` `"alarm"` or `"startup"`. While
+  this browser is OFF it only settles the **owed-OFF ledger**
+  (`settleOwedOff`), so an idle browser can't switch off a sign another
   browser's meeting turned on.
   (Cloud readback is served by the firmware Device Shadow + Lambda GET in the
   `onair-led-sign-firmware` repo.)
+- **Owed-OFF ledger** (`owedOff` in `storage.local`, `oweOff`/`trackOwedOff`):
+  every target is added *before* ON is sent and removed only when an OFF is
+  delivered. It must stay in `local`: a browser closed mid-meeting usually
+  exits inside the 400 ms debounce, and session storage is gone on restart —
+  that was the "sign stays on after closing the browser" bug. It ignores the
+  reconcile mode and covers targets disabled mid-meeting; fire-once targets
+  stop after an HTTP reply or `OWED_OFF_MAX_TRIES`.
 - **Diagnostics:** an opt-in ring buffer (`activityLog` in `storage.local`, cap
-  200, gated by the `debugLogs` toggle) records edge/reconcile/worker events with
+  200, gated by the `debugLogs` toggle) records edge/reconcile/test/manual/worker events with
   per-target outcomes (latency, error text, drift). The viewer is `diagnostics.html`
   + `diagnostics.js` — surfaced both as a DevTools panel (`devtools.js` →
   `devtools_page`) and via Options → "Open diagnostics" (a tab); it reads the log
@@ -95,7 +106,11 @@ docs/, resources/  Documentation and store assets
   edge/remediation — `summarizeDispatch` / `describeDispatchHealth`) and Pause
   controls. It paints first from a `localStorage` cache to avoid a flash. Pause lives in
   `chrome.storage.local` as `{ until }` (`PAUSE_INDEFINITE` or epoch-ms); while
-  paused, `tick()` forces OFF. Pure helpers: `isPaused`, `describePause`,
+  paused, `tick()` forces OFF. **Turn sign off now** (`TURN_OFF` →
+  `turnOffNow`) sends OFF to every target whatever the state; with a meeting
+  open it also stores `{ until: PAUSE_MEETING, tabs }`, which `currentPause`
+  drops once those tabs are gone or a meeting opens in another tab
+  (`meetingHoldIsOver`). Pure helpers: `isPaused`, `describePause`,
   `describeMeetingState`, `countEnabledTargets`.
 - **Settings saving is hybrid:** controls marked `.autosave` (services,
   trigger mode, icon, privacy), the timeout pills and the theme save instantly
@@ -150,6 +165,10 @@ docs/, resources/  Documentation and store assets
 ```bash
 npm test          # runs tests/*.test.js via Node's built-in runner (no deps)
 ```
+
+`shared.test.js` covers the pure logic; `background.test.js` runs the real
+worker against a mock `chrome` + `fetch` with time sped up, for anything that
+depends on event order, storage or a browser restart.
 
 ## Release process
 

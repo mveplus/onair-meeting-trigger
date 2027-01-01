@@ -51,7 +51,9 @@ import {
   isRelevantTabUpdate,
   withoutClosingTabs,
   heartbeatShouldFire,
-  trackOffFailures,
+  trackOwedOff,
+  oweOff,
+  OWED_OFF_MAX_TRIES,
   isSecretHeader,
   urlCarriesSecret,
   urlMatchesPrefix,
@@ -73,7 +75,10 @@ import {
   formatAgo,
   describePausedState,
   missingOrigins,
-  PAUSE_INDEFINITE as PAUSE_FOREVER
+  PAUSE_INDEFINITE as PAUSE_FOREVER,
+  PAUSE_MEETING,
+  meetingHoldIsOver,
+  describeTurnOff
 } from "../extension/shared.js";
 
 // ---------------------------------------------------------------------------
@@ -1073,40 +1078,56 @@ describe("withoutClosingTabs", () => {
 
 describe("heartbeat while idle (two browsers, one sign)", () => {
   test("ON is always kept up; OFF only retries a failed OFF", () => {
-    assert.equal(heartbeatShouldFire("ON", false), true);
+    assert.equal(heartbeatShouldFire("ON", 0), true);
     assert.equal(heartbeatShouldFire("ON", undefined), true);
     assert.equal(heartbeatShouldFire("OFF", undefined), false);
-    assert.equal(heartbeatShouldFire("OFF", false), false);
-    assert.equal(heartbeatShouldFire("OFF", true), true);
+    assert.equal(heartbeatShouldFire("OFF", 0), true);
   });
 
-  test("trackOffFailures records failed OFFs and clears on delivery or ON", () => {
-    const off = trackOffFailures({}, [
+  test("trackOwedOff keeps an OFF owed until it is delivered", () => {
+    const owed = oweOff({}, ["sign", "hook", "late", "gone"]);
+    const left = trackOwedOff(owed, [
       { id: "sign", ok: false },
       { id: "hook", ok: true },
       { id: "late", ok: false, superseded: true },
-      { id: "x", noop: true },
-    ], "OFF");
-    assert.deepEqual(off, { sign: true });
-    assert.deepEqual(trackOffFailures(off, [{ id: "sign", ok: true }], "OFF"), {});
-    assert.deepEqual(trackOffFailures(off, [{ id: "other", ok: true }], "OFF"), { sign: true });
-    assert.deepEqual(trackOffFailures(off, [{ id: "sign", ok: true }], "ON"), {});
-    assert.deepEqual(trackOffFailures(undefined, null, "OFF"), {});
+      { id: "gone", skipped: true },
+    ]);
+    assert.deepEqual(left, { sign: 1, late: 0 });
+    assert.deepEqual(trackOwedOff(left, [{ id: "sign", ok: true }]), { late: 0 });
+    assert.deepEqual(trackOwedOff(undefined, null), {});
+  });
+
+  test("fire-once targets are not retried after an HTTP reply or too many tries", () => {
+    const single = new Set(["ntfy"]);
+    assert.deepEqual(trackOwedOff({ ntfy: 0 }, [{ id: "ntfy", ok: false, status: 500 }], single), {});
+    assert.deepEqual(trackOwedOff({ ntfy: 0 }, [{ id: "ntfy", ok: false, status: 0 }], single), { ntfy: 1 });
+    assert.deepEqual(trackOwedOff({ ntfy: OWED_OFF_MAX_TRIES - 1 }, [{ id: "ntfy", ok: false }], single), {});
+  });
+
+  test("manual tests are described as tests, with the target's own name", () => {
+    const d = describeLogEntry({ kind: "test", to: "OFF", ts: 1, reason: "test button", targets: [{ type: "httpHook", name: "Desk lamp", ok: true, status: 200 }] });
+    assert.equal(d.headline, "Manual test · OFF");
+    assert.equal(d.lines[0].text, "Desk lamp fired (HTTP 200)");
+  });
+
+  test("a target with nothing to send settles its OFF and doesn't claim it fired", () => {
+    assert.deepEqual(trackOwedOff({ hook: 0 }, [{ id: "hook", skipped: true }]), {});
+    assert.deepEqual(describeTargetLine({ type: "httpHook", name: "Lamp", skipped: true }), { severity: "muted", text: "Lamp — nothing to send" });
   });
 
   // A tiny model of one sign driven by two browsers with verify reconcile:
   // each heartbeat reads the sign and re-fires on drift, as background.js
   // reconcileTarget does.
   function heartbeat(browser, sign) {
-    if (!heartbeatShouldFire(browser.state, browser.offFailed[sign.id])) return;
+    if (!heartbeatShouldFire(browser.state, browser.owedOff[sign.id])) return;
     const want = browser.state === "ON" ? 1 : 0;
     if (reconcileDrift(want, sign.mode)) sign.mode = want;
   }
 
   test("the idle browser no longer switches off a meeting in the other browser", () => {
     const sign = { id: "sign", mode: 0 };
-    const firefox = { state: "OFF", offFailed: {} };
-    const chromium = { state: "OFF", offFailed: {} };
+    const firefox = { state: "OFF", owedOff: {} };
+    const chromium = { state: "OFF", owedOff: {} };
     // Firefox joins a meeting: its ON edge lights the sign.
     firefox.state = "ON";
     sign.mode = 1;
@@ -1122,18 +1143,128 @@ describe("heartbeat while idle (two browsers, one sign)", () => {
 
   test("a browser still retries its own OFF that didn't reach the sign", () => {
     const sign = { id: "sign", mode: 1 };
-    const browser = { state: "OFF", offFailed: trackOffFailures({}, [{ id: "sign", ok: false }], "OFF") };
+    const browser = { state: "OFF", owedOff: trackOwedOff({}, [{ id: "sign", ok: false }]) };
     heartbeat(browser, sign);
     assert.equal(sign.mode, 0);
   });
 
   test("when every meeting ends the sign goes and stays OFF", () => {
     const sign = { id: "sign", mode: 1 };
-    const a = { state: "OFF", offFailed: {} };
-    const b = { state: "OFF", offFailed: {} };
+    const a = { state: "OFF", owedOff: {} };
+    const b = { state: "OFF", owedOff: {} };
     sign.mode = 0; // last OFF edge landed
     heartbeat(a, sign);
     heartbeat(b, sign);
     assert.equal(sign.mode, 0);
+  });
+});
+
+describe("built-in service addresses", () => {
+  const cfg = { services: { meet: true, teams: true, zoom: true } };
+
+  test("current Teams hosts and Zoom company hosts are recognised", () => {
+    assert.equal(matchService("https://teams.cloud.microsoft/v2/", cfg), "teams");
+    assert.equal(matchService("https://teams.live.com/meet/123", cfg), "teams");
+    assert.equal(matchService("https://teams.microsoft.com/l/meetup-join/1", cfg), "teams");
+    assert.equal(matchService("https://us02web.zoom.us/j/123", cfg), "zoom");
+    assert.equal(matchService("https://acme.zoom.us/wc/123/join", cfg), "zoom");
+  });
+
+  test("non-meeting Zoom pages and look-alike hosts don't match", () => {
+    assert.equal(matchService("https://support.zoom.us/hc/en-us", cfg), null);
+    assert.equal(matchService("https://evilzoom.us/j/1", cfg), null);
+    assert.equal(matchService("https://us02web.zoom.us.evil.io/j/1", cfg), null);
+    assert.equal(matchService("http://us02web.zoom.us/j/1", cfg), null);
+    assert.equal(matchService("https://teams.cloud.microsoft.evil.io/", cfg), null);
+  });
+
+  test("every built-in prefix converts to a tabs.query pattern", () => {
+    assert.ok(serviceMatchPatterns(cfg).includes("https://*.zoom.us/j/*"));
+    assert.equal(prefixToMatchPattern("https://a.*.com/"), null);
+  });
+});
+
+describe("redaction of secrets embedded in URLs and bodies", () => {
+  const hook = (over) => ({ id: "h", type: "httpHook", enabled: true, onUrl: "", offUrl: "", headers: [], body: "", ...over });
+  const redact = (t) => redactSecrets({ targets: [t] }).targets[0];
+
+  test("ntfy topics, Telegram tokens and Teams webhooks become placeholders", () => {
+    const r = redact(hook({
+      onUrl: "https://ntfy.sh/my-topic/publish?title=Hi", offUrl: "http://ntfy.home.lan:8080/my-topic"
+    }));
+    assert.equal(r.onUrl, "https://ntfy.sh/YOUR_TOPIC/publish?title=Hi");
+    assert.equal(r.offUrl, "http://ntfy.home.lan:8080/YOUR_TOPIC");
+    assert.equal(redact(hook({ onUrl: "https://api.telegram.org/bot12:AB-c_d/sendMessage?chat_id=1" })).onUrl,
+      "https://api.telegram.org/YOUR_BOT_TOKEN/sendMessage?chat_id=1");
+    assert.equal(redact(hook({ onUrl: "https://acme.webhook.office.com/webhookb2/a@b/IncomingWebhook/c" })).onUrl,
+      "https://acme.webhook.office.com/YOUR_WEBHOOK_PATH");
+    assert.equal(redact({ id: "l", type: "listener", url: "https://ntfy.sh/my-topic" }).url, "https://ntfy.sh/YOUR_TOPIC");
+  });
+
+  test("tokens in JSON and form bodies are replaced, the rest is kept", () => {
+    assert.equal(redact(hook({ body: '{"token": "s\\"x", "state":"{state}", "message":"hi"}' })).body,
+      '{"token": "YOUR_TOKEN", "state":"{state}", "message":"hi"}');
+    assert.equal(redact(hook({ body: "token=abc def&message=hi&key={state}" })).body, "token=YOUR_TOKEN&message=hi&key={state}");
+    assert.equal(redact(hook({ onUrl: "https://ntfy.sh/", body: '{"topic":"mine"}' })).body, '{"topic":"YOUR_TOPIC"}');
+    assert.equal(redact(hook({ onUrl: "https://mqtt.lan/", body: '{"topic":"home/sign"}' })).body, '{"topic":"home/sign"}');
+  });
+
+  test("ordinary hooks are untouched and the input isn't modified", () => {
+    const plain = hook({ onUrl: "http://192.168.1.2/cm?cmnd=Power%20On", body: '{"state":"{state}"}' });
+    assert.deepEqual(redact(plain), plain);
+    assert.equal(hasSecrets([plain]), false);
+    const ntfy = hook({ onUrl: "https://ntfy.sh/mine" });
+    redact(ntfy);
+    assert.equal(ntfy.onUrl, "https://ntfy.sh/mine");
+  });
+
+  test("the export asks about them, flags what to refill, and can include them", () => {
+    const ntfy = hook({ onUrl: "https://ntfy.sh/mine" });
+    const safe = resolveExportSecrets([ntfy], false);
+    assert.equal(safe.hasSecrets, true);
+    assert.deepEqual(findPlaceholders(safe.targets[0].onUrl), ["YOUR_TOPIC"]);
+    assert.deepEqual(findPlaceholders(redact(hook({ onUrl: "https://api.telegram.org/bot1:a/x" })).onUrl), ["YOUR_BOT_TOKEN"]);
+    assert.equal(resolveExportSecrets([ntfy], true).targets[0].onUrl, "https://ntfy.sh/mine");
+  });
+});
+
+describe("idle Meet page and Turn sign off now", () => {
+  test("the Meet home page is not a meeting; anything else on the host is", () => {
+    const cfg = { services: { meet: true } };
+    for (const p of ["", "?authuser=1", "landing", "landing?authuser=0&pli=1", "landing/"]) {
+      assert.equal(matchService(`https://meet.google.com/${p}`, cfg), null, p);
+    }
+    for (const p of ["abc-defg-hij", "abc-defg-hij?authuser=1", "lookup/team-standup", "landing-party"]) {
+      assert.equal(matchService(`https://meet.google.com/${p}`, cfg), "meet", p);
+    }
+  });
+
+  test("a custom service can still claim the Meet home page", () => {
+    const cfg = { services: { meet: true }, customServices: [{ name: "Any Meet", enabled: true, prefixes: ["https://meet.google.com/"] }] };
+    assert.equal(matchService("https://meet.google.com/landing", cfg), "Any Meet");
+  });
+
+  test("the hold lasts for the meeting it was set in, and no longer", () => {
+    const hold = { until: PAUSE_MEETING, tabs: [1, 2] };
+    assert.equal(meetingHoldIsOver(hold, [1, 2]), false);
+    assert.equal(meetingHoldIsOver(hold, [2]), false);
+    assert.equal(meetingHoldIsOver(hold, []), true);
+    assert.equal(meetingHoldIsOver(hold, [1, 3]), true); // next meeting, old tab still open
+    assert.equal(meetingHoldIsOver({ until: PAUSE_FOREVER }, []), false);
+    assert.equal(meetingHoldIsOver({ until: 0 }, []), false);
+  });
+
+  test("the hold reads as paused until this meeting ends", () => {
+    const hold = { until: PAUSE_MEETING, tabs: [1] };
+    assert.equal(isPaused(hold), true);
+    assert.equal(describePausedState(hold, "meet"), "In Google Meet · sign held off · until this meeting ends");
+  });
+
+  test("the button reports what happened", () => {
+    assert.equal(describeTurnOff({ ok: true, total: 2, failed: 0 }), "Turned off ✓");
+    assert.equal(describeTurnOff({ ok: true, total: 2, failed: 1 }), "Failed — see above");
+    assert.equal(describeTurnOff({ ok: true, total: 0, failed: 0 }), "No OFF address set");
+    assert.equal(describeTurnOff(null), "Failed — try again");
+    assert.equal(describeLogEntry({ kind: "manual", to: "OFF", targets: [] }).headline, "Turned off from the popup");
   });
 });

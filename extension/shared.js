@@ -12,11 +12,23 @@ export const RETRY_MAX_MS = 2000;
 
 export const DEFAULT_STATUS_CODES = [200, 202, 204];
 
-// Built-in meeting services and their URL prefixes.
+// Built-in meeting services and their URL prefixes. A leading `*.` label
+// matches the host itself and any subdomain (see urlMatchesPrefix).
 export const URL_PREFIXES = {
   meet: ["https://meet.google.com/"],
-  teams: ["https://teams.microsoft.com/"],
-  zoom: ["https://zoom.us/", "https://app.zoom.us/"]
+  // teams.microsoft.com redirects to teams.cloud.microsoft; teams.live.com
+  // is Teams for personal accounts.
+  teams: ["https://teams.microsoft.com/", "https://teams.cloud.microsoft/", "https://teams.live.com/"],
+  // Company / regional hosts (us02web.zoom.us) only on meeting paths, so
+  // support.zoom.us and the like don't count.
+  zoom: ["https://zoom.us/", "https://app.zoom.us/", "https://*.zoom.us/j/", "https://*.zoom.us/s/", "https://*.zoom.us/wc/"]
+};
+
+// Pages on a service's address that are never a meeting, such as the Meet home
+// page left open in a tab. A list of exceptions rather than of meeting links:
+// a link format we don't know should still light the sign.
+const IDLE_PATHS = {
+  meet: /^\/(?:landing(?:\/.*)?)?$/
 };
 
 // LED "mode" values understood by the firmware / cloud bridge.
@@ -111,7 +123,7 @@ export function targetSeverity(t) {
   if (t.superseded) return "muted"; // cancelled by a newer edge — expected
   if (t.ok === false) return "error";
   if (t.action === "remediate" || t.drift === true) return "warn";
-  if (t.noop) return "muted";
+  if (t.noop || t.skipped) return "muted";
   return "ok";
 }
 
@@ -129,7 +141,7 @@ export function logSeverity(entry) {
 
 // One plain-English line describing what happened to a target.
 export function describeTargetLine(t) {
-  const name = friendlyTargetType(t?.type);
+  const name = targetDisplayName(t);
   const severity = targetSeverity(t);
   let text;
   if (t?.superseded) {
@@ -148,6 +160,8 @@ export function describeTargetLine(t) {
     text = (t.actual !== undefined && t.actual !== null)
       ? `${name} already correct (${modeLabel(t.actual)})`
       : `${name} — nothing to do`;
+  } else if (t?.skipped) {
+    text = `${name} — nothing to send`;
   } else {
     text = `${name} fired`;
     if (t?.via) text += ` via ${t.via}`;
@@ -168,6 +182,24 @@ export function describeLogEntry(entry) {
       headline: `Service worker ${entry.event || "event"}`,
       reason: entry.reason || "",
       lines: []
+    };
+  }
+  if (entry.kind === "test") {
+    return {
+      severity: logSeverity(entry),
+      ts: entry.ts,
+      headline: `Manual test · ${entry.to}`,
+      reason: entry.reason || "",
+      lines: (entry.targets || []).map(describeTargetLine)
+    };
+  }
+  if (entry.kind === "manual") {
+    return {
+      severity: logSeverity(entry),
+      ts: entry.ts,
+      headline: "Turned off from the popup",
+      reason: entry.reason || "",
+      lines: (entry.targets || []).map(describeTargetLine)
     };
   }
   const meeting = entry.to === "ON"
@@ -210,25 +242,36 @@ export function reconcileDrift(desiredMode, actualMode) {
 // "no meeting in *this* browser" — another browser or computer driving the
 // same sign may be in one. Re-asserting OFF there made two browsers fight:
 // the idle one switched the sign off every minute and the one in the meeting
-// switched it back on. So when OFF, the heartbeat only retries a target whose
-// own OFF edge failed; once our OFF landed (or we never sent one), the sign
-// is left alone. ON is always kept up.
-export function heartbeatShouldFire(state, offFailed) {
-  return state === "ON" || offFailed === true;
+// switched it back on. So when OFF, the heartbeat only sends to a target that
+// still owes an OFF (see trackOwedOff); once it landed, or if we never sent
+// ON, the sign is left alone. ON is always kept up.
+export function heartbeatShouldFire(state, owed) {
+  return state === "ON" || owed !== undefined;
 }
 
-// Track which targets' OFF didn't land, from dispatch results. An ON edge
-// clears it (a new OFF edge follows); an OFF edge / remediation records each
-// target that fired: failed → true, delivered → dropped. Superseded,
-// skipped and no-op results leave the entry as it was.
-export function trackOffFailures(prev, results, state) {
-  if (state === "ON") return {};
+// The "owed OFF" ledger: { targetId: failedTries }. A target enters it when
+// we send ON and leaves only once an OFF is delivered, so it also covers a
+// browser that was closed, crashed or updated mid-meeting.
+export const OWED_OFF_MAX_TRIES = 5;
+
+export function trackOwedOff(prev, results, singleIds = new Set()) {
   const out = { ...(prev || {}) };
   for (const r of results || []) {
-    if (!r?.id || r.superseded || r.skipped || r.noop) continue;
-    if (r.ok === false) out[r.id] = true;
-    else if (r.ok === true) delete out[r.id];
+    if (!r?.id || r.superseded) continue;
+    if (r.ok === true || r.skipped) { delete out[r.id]; continue; }
+    const tries = (Number(out[r.id]) || 0) + 1;
+    // Fire-once targets may be notifications: an HTTP reply means it arrived,
+    // and a timeout may have, so never retry those without limit.
+    if (singleIds.has(r.id) && (r.status || tries >= OWED_OFF_MAX_TRIES)) delete out[r.id];
+    else out[r.id] = tries;
   }
+  return out;
+}
+
+// Every target about to be sent ON now owes an OFF.
+export function oweOff(prev, ids) {
+  const out = { ...(prev || {}) };
+  for (const id of ids || []) out[id] = 0;
   return out;
 }
 
@@ -383,7 +426,7 @@ export function normalizePrefixes(prefixes) {
 
 export function getServiceMatchers(cfg) {
   const builtIns = Object.entries(URL_PREFIXES)
-    .map(([key, prefixes]) => ({ key, prefixes, enabled: !!cfg?.services?.[key] }))
+    .map(([key, prefixes]) => ({ key, prefixes, idle: IDLE_PATHS[key], enabled: !!cfg?.services?.[key] }))
     .filter(s => s.enabled);
 
   const custom = (cfg?.customServices || [])
@@ -403,6 +446,9 @@ function parsePrefix(p) {
     try {
       const u = new URL(p);
       v = { origin: u.origin, rest: u.pathname + u.search };
+      if (u.hostname.startsWith("*.")) {
+        v.wild = { protocol: u.protocol, port: u.port, base: u.hostname.slice(2) };
+      }
     } catch { /* invalid prefix */ }
     if (parsedPrefixCache.size > 256) parsedPrefixCache.clear();
     parsedPrefixCache.set(p, v);
@@ -415,13 +461,19 @@ export function urlMatchesPrefix(url, prefix) {
   if (!p) return false;
   let u;
   try { u = new URL(url); } catch { return false; }
-  return u.origin === p.origin && (u.pathname + u.search).startsWith(p.rest);
+  const hostOk = p.wild
+    ? u.protocol === p.wild.protocol && u.port === p.wild.port &&
+      (u.hostname === p.wild.base || u.hostname.endsWith(`.${p.wild.base}`))
+    : u.origin === p.origin;
+  return hostOk && (u.pathname + u.search).startsWith(p.rest);
 }
 
 export function matchService(url, cfg) {
   if (!url) return null;
   for (const svc of getServiceMatchers(cfg)) {
-    if (svc.prefixes.some(p => urlMatchesPrefix(url, p))) return svc.key;
+    if (!svc.prefixes.some(p => urlMatchesPrefix(url, p))) continue;
+    if (svc.idle?.test(new URL(url).pathname)) continue;
+    return svc.key;
   }
   return null;
 }
@@ -435,7 +487,8 @@ export function prefixToMatchPattern(prefix) {
   let u;
   try { u = new URL(prefix); } catch { return null; }
   if (!/^https?:$/.test(u.protocol) || u.port || u.search || u.hash || u.username) return null;
-  if (/[*]/.test(u.hostname + u.pathname)) return null;
+  // `*.` in front of the host means the same thing in a match pattern.
+  if (/[*]/.test(u.hostname.replace(/^\*\./, "") + u.pathname)) return null;
   return `${u.protocol}//${u.hostname}${u.pathname}*`;
 }
 
@@ -736,16 +789,61 @@ export function applySecrets(cfg, secrets = {}) {
   return merged;
 }
 
-// The sanitized half on its own — used to strip credentials from an
-// exported settings file (Fix 1).
-export function redactSecrets(cfg) {
-  return extractSecrets(cfg).config;
+// Secrets sitting inside an otherwise useful URL or body: an ntfy topic
+// (anyone who knows it can read and post), a Telegram bot token, a Teams
+// incoming webhook, a token in a webhook body. Files that leave the browser
+// get YOUR_* in their place, so an import keeps the target and its card says
+// what to fill in.
+const NTFY_URL_RE = /^(https?:\/\/ntfy(?:[.:][^/?#]*)?\/)[^/?#]+/i;
+const SHARED_URL_REDACTIONS = [
+  [NTFY_URL_RE, "$1YOUR_TOPIC"],
+  [/\/bot\d+(?::|%3A)[\w-]+/i, "/YOUR_BOT_TOKEN"],
+  [/^(https?:\/\/[^/?#]*\.webhook\.office\.com\/)[^?#]+/i, "$1YOUR_WEBHOOK_PATH"],
+  [/^(https?:\/\/outlook\.office(?:365)?\.com\/webhook\/)[^?#]+/i, "$1YOUR_WEBHOOK_PATH"]
+];
+
+function redactUrlParts(url) {
+  return SHARED_URL_REDACTIONS.reduce((s, [re, to]) => s.replace(re, to), url);
 }
 
-// True if any target carries a credential we'd otherwise keep out of
-// synced storage / exports.
+// JSON ("token": "…") and form (token=…) bodies. A value that is just a
+// template token ({state}) isn't a secret.
+function redactBody(body, isNtfy) {
+  const secret = (key, value) => !!value && !/^\{[a-z_]+\}$/.test(value) &&
+    (isSecretHeader(key) || (isNtfy && key === "topic"));
+  const filler = key => (key === "topic" ? "YOUR_TOPIC" : "YOUR_TOKEN");
+  if (bodyEncodingFor(body) === "json") {
+    return body.replace(/"([^"\\]+)"(\s*:\s*)"((?:[^"\\]|\\.)*)"/g,
+      (m, key, sep, value) => (secret(key, value) ? `"${key}"${sep}"${filler(key)}"` : m));
+  }
+  return body.replace(/(^|[&\n])([^=&\s]+)=([^&\n]*)/g,
+    (m, pre, key, value) => (secret(key, value) ? `${pre}${key}=${filler(key)}` : m));
+}
+
+function redactEmbedded(t) {
+  const out = { ...t };
+  const fields = URL_SECRET_FIELDS[t?.type] || [];
+  // ntfy's JSON form posts to the bare host with the topic in the body.
+  const isNtfy = fields.some(f => /^https?:\/\/ntfy(?:[.:/]|$)/i.test(t[f] || ""));
+  for (const f of fields) if (hasText(t[f])) out[f] = redactUrlParts(t[f]);
+  if (t?.type === "httpHook" && hasText(t.body)) out.body = redactBody(t.body, isNtfy);
+  return out;
+}
+
+// A copy that is safe to hand to someone else — exported settings (Fix 1)
+// and the diagnostics report. Stricter than the sync split: it also replaces
+// secrets embedded in URLs and bodies.
+export function redactSecrets(cfg) {
+  const { config } = extractSecrets(cfg);
+  if (Array.isArray(config.targets)) config.targets = config.targets.map(redactEmbedded);
+  return config;
+}
+
+// True if redactSecrets would take anything out of these targets.
 export function hasSecrets(targets) {
-  return Object.keys(extractSecrets({ targets: targets || [] }).secrets).length > 0;
+  const list = targets || [];
+  return Object.keys(extractSecrets({ targets: list }).secrets).length > 0 ||
+    JSON.stringify(list.map(redactEmbedded)) !== JSON.stringify(list);
 }
 
 // Decide what an export should contain. `wantSecrets` is the user's
@@ -788,25 +886,38 @@ export function formatBuildBadge(info, version) {
 // pause = { until: number }:
 //   absent / 0            → not paused
 //   PAUSE_INDEFINITE (-1) → paused until manually resumed
+//   PAUSE_MEETING (-2)    → held off until the meeting in `tabs` ends
 //   epoch-ms > now        → paused until that time
 export const PAUSE_INDEFINITE = -1;
+export const PAUSE_MEETING = -2;
 
 export function isPaused(pause, now = Date.now()) {
   const until = pause?.until;
   if (!until) return false;
-  if (until === PAUSE_INDEFINITE) return true;
+  if (until === PAUSE_INDEFINITE || until === PAUSE_MEETING) return true;
   return until > now;
 }
 
 export function pauseRemainingMs(pause, now = Date.now()) {
   if (!isPaused(pause, now)) return 0;
-  if (pause.until === PAUSE_INDEFINITE) return Infinity;
+  if (pause.until === PAUSE_INDEFINITE || pause.until === PAUSE_MEETING) return Infinity;
   return pause.until - now;
+}
+
+// "Turn sign off now" during a meeting holds the sign off for that meeting
+// only. It is over once its tabs are gone, or a meeting opens in another tab —
+// so a forgotten hold can't keep the sign dark for the next meeting.
+export function meetingHoldIsOver(pause, meetingTabIds) {
+  if (pause?.until !== PAUSE_MEETING) return false;
+  const ids = meetingTabIds || [];
+  const held = new Set(pause.tabs || []);
+  return !ids.length || ids.some(id => !held.has(id));
 }
 
 // Human-readable pause status for the popup, or null when not paused.
 export function describePause(pause, now = Date.now()) {
   if (!isPaused(pause, now)) return null;
+  if (pause.until === PAUSE_MEETING) return "Paused · until this meeting ends";
   const rem = pauseRemainingMs(pause, now);
   if (rem === Infinity) return "Paused";
   const mins = Math.ceil(rem / 60000);
@@ -1034,6 +1145,14 @@ export function describePausedState(pause, detectedService, now = Date.now()) {
   if (!detectedService) return paused;
   const left = paused.startsWith("Paused · ") ? paused.slice("Paused · ".length) : "";
   return `${describeMeetingState("ON", detectedService)} · sign held off${left ? ` · ${left}` : ""}`;
+}
+
+// Label the popup's "Turn sign off now" button shows once the worker replies.
+// Names of targets that failed are on the health line above it.
+export function describeTurnOff(res) {
+  if (!res?.ok) return "Failed — try again";
+  if (res.failed) return "Failed — see above";
+  return res.total ? "Turned off ✓" : "No OFF address set";
 }
 
 // ---- permission pre-explain (U13) ---------------------------------------

@@ -28,7 +28,7 @@ local or LAN automations (ON-AIR sign, Home Assistant, Tasmota, Shelly, phone pu
 - **Phone push notifications** via [Ntfy](https://ntfy.sh) or any webhook — get pinged when a meeting starts/ends, no smart-home hardware required
 - **ON-AIR sign** target (local + cloud, solid or breathing) — tries the sign's local HTTP API first and transparently falls back to **your own** AWS IoT MQTT publish (via your own API Gateway + Lambda) when off-LAN. Bring-your-own-cloud, no third-party in the loop.
 - **Per-target reconcile modes** (fire-once / verify / re-assert) — keeps your sign in sync and self-heals a missed command, without duplicate notifications
-- Toolbar popup with at-a-glance ON-AIR status, a "did it work?" health line and one-click **Pause** (1 hour / until you resume)
+- Toolbar popup with at-a-glance ON-AIR status, a "did it work?" health line and one-click **Turn sign off now** and **Pause** (1 hour / until you resume)
 - Settings that stay out of the way: collapsible cards, instant save for preferences, a save bar for target edits, per-target Test buttons with inline results
 - Import/export settings (includes trigger mode, timeout, toolbar icon mode) — credentials are excluded from exports
 - Flatpak / Snap compatible

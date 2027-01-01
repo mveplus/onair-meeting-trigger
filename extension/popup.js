@@ -5,7 +5,9 @@ import {
   isPaused,
   describePausedState,
   describeDispatchHealth,
-  PAUSE_INDEFINITE
+  describeTurnOff,
+  PAUSE_INDEFINITE,
+  PAUSE_MEETING
 } from "./shared.js";
 
 function $(id){ return document.getElementById(id); }
@@ -70,7 +72,8 @@ function renderPause(paused) {
   row.replaceChildren();
   if (paused) {
     const resume = btn("▶ Resume", () => send({ type: "RESUME" }));
-    const plus = btn("Extend 1h", () => send({ type: "SET_PAUSE", until: extendUntil(lastSnap.pause) }));
+    const label = lastSnap.pause?.until === PAUSE_MEETING ? "Pause 1 hour" : "Extend 1h";
+    const plus = btn(label, () => send({ type: "SET_PAUSE", until: extendUntil(lastSnap.pause) }));
     row.append(resume, plus);
   } else {
     const hour = btn("Pause 1 hour", () => send({ type: "SET_PAUSE", until: Date.now() + 3600_000 }));
@@ -116,6 +119,19 @@ function link(text, onClick) {
   return a;
 }
 
+// One tap to a dark sign, whatever state the extension thinks it's in.
+async function turnOff() {
+  const b = $("turn_off");
+  const label = b.textContent;
+  b.disabled = true;
+  b.textContent = "Turning off…";
+  let resp = null;
+  try { resp = await chrome.runtime.sendMessage({ type: "TURN_OFF" }); } catch { /* shown as failed */ }
+  b.textContent = describeTurnOff(resp);
+  refresh();
+  setTimeout(() => { b.textContent = label; b.disabled = false; }, 2500);
+}
+
 async function send(msg) {
   try {
     const resp = await chrome.runtime.sendMessage(msg);
@@ -144,6 +160,7 @@ async function loadConfig() {
   const hint = $("icon_hint");
   if (hint) hint.style.display = config?.iconMode === "state" ? "block" : "none";
   enabledCount = countEnabledTargets(config);
+  $("turn_off").hidden = !enabledCount;
   renderHealth();
 }
 
@@ -188,6 +205,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
+$("turn_off").addEventListener("click", turnOff);
 $("openOptions").addEventListener("click", () => chrome.runtime.openOptionsPage());
 
 // U2: paint from cache synchronously, then reconcile with live state.

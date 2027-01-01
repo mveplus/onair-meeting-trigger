@@ -3,7 +3,7 @@
 // straight from chrome.storage.local so it works even while the service
 // worker is suspended, and live-updates via storage.onChanged.
 
-import { describeLogEntry, logSeverity } from "./shared.js";
+import { describeLogEntry, logSeverity, redactSecrets } from "./shared.js";
 
 const LOG_KEY = "activityLog";
 const DEBUG_KEY = "debugLogs";
@@ -24,6 +24,7 @@ function matchesFilter(entry, filter) {
   if (filter === "errors") return logSeverity(entry) === "error";
   if (filter === "worker") return entry.kind === "worker";
   if (filter === "reconcile") return entry.kind === "reconcile";
+  if (filter === "manual") return entry.kind === "test" || entry.kind === "manual";
   if (filter === "change") return entry.kind === "edge";
   return true;
 }
@@ -77,10 +78,10 @@ async function syncDebugToggle() {
 async function buildReport() {
   let config = null;
   try {
-    // storage.sync config is already credential-free — secrets live in
-    // storage.local and never sync — so it's safe to bundle in a report.
+    // Reports get pasted into bug trackers, so they're redacted like an
+    // export: ntfy topics, bot tokens and tokens in bodies go too.
     const got = await chrome.storage.sync.get({ config: null });
-    config = got.config;
+    config = got.config ? redactSecrets(got.config) : null;
   } catch { /* ignore */ }
   const manifest = chrome.runtime.getManifest?.() || {};
   return {
