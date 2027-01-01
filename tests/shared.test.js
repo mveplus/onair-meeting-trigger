@@ -75,7 +75,10 @@ import {
   formatAgo,
   describePausedState,
   missingOrigins,
-  PAUSE_INDEFINITE as PAUSE_FOREVER
+  PAUSE_INDEFINITE as PAUSE_FOREVER,
+  PAUSE_MEETING,
+  meetingHoldIsOver,
+  describeTurnOff
 } from "../extension/shared.js";
 
 // ---------------------------------------------------------------------------
@@ -1107,6 +1110,11 @@ describe("heartbeat while idle (two browsers, one sign)", () => {
     assert.equal(d.lines[0].text, "Desk lamp fired (HTTP 200)");
   });
 
+  test("a target with nothing to send settles its OFF and doesn't claim it fired", () => {
+    assert.deepEqual(trackOwedOff({ hook: 0 }, [{ id: "hook", skipped: true }]), {});
+    assert.deepEqual(describeTargetLine({ type: "httpHook", name: "Lamp", skipped: true }), { severity: "muted", text: "Lamp — nothing to send" });
+  });
+
   // A tiny model of one sign driven by two browsers with verify reconcile:
   // each heartbeat reads the sign and re-fires on drift, as background.js
   // reconcileTarget does.
@@ -1217,5 +1225,46 @@ describe("redaction of secrets embedded in URLs and bodies", () => {
     assert.deepEqual(findPlaceholders(safe.targets[0].onUrl), ["YOUR_TOPIC"]);
     assert.deepEqual(findPlaceholders(redact(hook({ onUrl: "https://api.telegram.org/bot1:a/x" })).onUrl), ["YOUR_BOT_TOKEN"]);
     assert.equal(resolveExportSecrets([ntfy], true).targets[0].onUrl, "https://ntfy.sh/mine");
+  });
+});
+
+describe("idle Meet page and Turn sign off now", () => {
+  test("the Meet home page is not a meeting; anything else on the host is", () => {
+    const cfg = { services: { meet: true } };
+    for (const p of ["", "?authuser=1", "landing", "landing?authuser=0&pli=1", "landing/"]) {
+      assert.equal(matchService(`https://meet.google.com/${p}`, cfg), null, p);
+    }
+    for (const p of ["abc-defg-hij", "abc-defg-hij?authuser=1", "lookup/team-standup", "landing-party"]) {
+      assert.equal(matchService(`https://meet.google.com/${p}`, cfg), "meet", p);
+    }
+  });
+
+  test("a custom service can still claim the Meet home page", () => {
+    const cfg = { services: { meet: true }, customServices: [{ name: "Any Meet", enabled: true, prefixes: ["https://meet.google.com/"] }] };
+    assert.equal(matchService("https://meet.google.com/landing", cfg), "Any Meet");
+  });
+
+  test("the hold lasts for the meeting it was set in, and no longer", () => {
+    const hold = { until: PAUSE_MEETING, tabs: [1, 2] };
+    assert.equal(meetingHoldIsOver(hold, [1, 2]), false);
+    assert.equal(meetingHoldIsOver(hold, [2]), false);
+    assert.equal(meetingHoldIsOver(hold, []), true);
+    assert.equal(meetingHoldIsOver(hold, [1, 3]), true); // next meeting, old tab still open
+    assert.equal(meetingHoldIsOver({ until: PAUSE_FOREVER }, []), false);
+    assert.equal(meetingHoldIsOver({ until: 0 }, []), false);
+  });
+
+  test("the hold reads as paused until this meeting ends", () => {
+    const hold = { until: PAUSE_MEETING, tabs: [1] };
+    assert.equal(isPaused(hold), true);
+    assert.equal(describePausedState(hold, "meet"), "In Google Meet · sign held off · until this meeting ends");
+  });
+
+  test("the button reports what happened", () => {
+    assert.equal(describeTurnOff({ ok: true, total: 2, failed: 0 }), "Turned off ✓");
+    assert.equal(describeTurnOff({ ok: true, total: 2, failed: 1 }), "Failed — see above");
+    assert.equal(describeTurnOff({ ok: true, total: 0, failed: 0 }), "No OFF address set");
+    assert.equal(describeTurnOff(null), "Failed — try again");
+    assert.equal(describeLogEntry({ kind: "manual", to: "OFF", targets: [] }).headline, "Turned off from the popup");
   });
 });

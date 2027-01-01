@@ -24,6 +24,13 @@ export const URL_PREFIXES = {
   zoom: ["https://zoom.us/", "https://app.zoom.us/", "https://*.zoom.us/j/", "https://*.zoom.us/s/", "https://*.zoom.us/wc/"]
 };
 
+// Pages on a service's address that are never a meeting, such as the Meet home
+// page left open in a tab. A list of exceptions rather than of meeting links:
+// a link format we don't know should still light the sign.
+const IDLE_PATHS = {
+  meet: /^\/(?:landing(?:\/.*)?)?$/
+};
+
 // LED "mode" values understood by the firmware / cloud bridge.
 export const VALID_MODES = [0, 1, 2]; // 0 = off, 1 = solid on, 2 = breathing
 
@@ -116,7 +123,7 @@ export function targetSeverity(t) {
   if (t.superseded) return "muted"; // cancelled by a newer edge — expected
   if (t.ok === false) return "error";
   if (t.action === "remediate" || t.drift === true) return "warn";
-  if (t.noop) return "muted";
+  if (t.noop || t.skipped) return "muted";
   return "ok";
 }
 
@@ -153,6 +160,8 @@ export function describeTargetLine(t) {
     text = (t.actual !== undefined && t.actual !== null)
       ? `${name} already correct (${modeLabel(t.actual)})`
       : `${name} — nothing to do`;
+  } else if (t?.skipped) {
+    text = `${name} — nothing to send`;
   } else {
     text = `${name} fired`;
     if (t?.via) text += ` via ${t.via}`;
@@ -180,6 +189,15 @@ export function describeLogEntry(entry) {
       severity: logSeverity(entry),
       ts: entry.ts,
       headline: `Manual test · ${entry.to}`,
+      reason: entry.reason || "",
+      lines: (entry.targets || []).map(describeTargetLine)
+    };
+  }
+  if (entry.kind === "manual") {
+    return {
+      severity: logSeverity(entry),
+      ts: entry.ts,
+      headline: "Turned off from the popup",
       reason: entry.reason || "",
       lines: (entry.targets || []).map(describeTargetLine)
     };
@@ -224,9 +242,9 @@ export function reconcileDrift(desiredMode, actualMode) {
 // "no meeting in *this* browser" — another browser or computer driving the
 // same sign may be in one. Re-asserting OFF there made two browsers fight:
 // the idle one switched the sign off every minute and the one in the meeting
-// switched it back on. So when OFF, the heartbeat only retries a target whose
-// own OFF edge failed; once our OFF landed (or we never sent one), the sign
-// is left alone. ON is always kept up.
+// switched it back on. So when OFF, the heartbeat only sends to a target that
+// still owes an OFF (see trackOwedOff); once it landed, or if we never sent
+// ON, the sign is left alone. ON is always kept up.
 export function heartbeatShouldFire(state, owed) {
   return state === "ON" || owed !== undefined;
 }
@@ -408,7 +426,7 @@ export function normalizePrefixes(prefixes) {
 
 export function getServiceMatchers(cfg) {
   const builtIns = Object.entries(URL_PREFIXES)
-    .map(([key, prefixes]) => ({ key, prefixes, enabled: !!cfg?.services?.[key] }))
+    .map(([key, prefixes]) => ({ key, prefixes, idle: IDLE_PATHS[key], enabled: !!cfg?.services?.[key] }))
     .filter(s => s.enabled);
 
   const custom = (cfg?.customServices || [])
@@ -453,7 +471,9 @@ export function urlMatchesPrefix(url, prefix) {
 export function matchService(url, cfg) {
   if (!url) return null;
   for (const svc of getServiceMatchers(cfg)) {
-    if (svc.prefixes.some(p => urlMatchesPrefix(url, p))) return svc.key;
+    if (!svc.prefixes.some(p => urlMatchesPrefix(url, p))) continue;
+    if (svc.idle?.test(new URL(url).pathname)) continue;
+    return svc.key;
   }
   return null;
 }
@@ -866,25 +886,38 @@ export function formatBuildBadge(info, version) {
 // pause = { until: number }:
 //   absent / 0            → not paused
 //   PAUSE_INDEFINITE (-1) → paused until manually resumed
+//   PAUSE_MEETING (-2)    → held off until the meeting in `tabs` ends
 //   epoch-ms > now        → paused until that time
 export const PAUSE_INDEFINITE = -1;
+export const PAUSE_MEETING = -2;
 
 export function isPaused(pause, now = Date.now()) {
   const until = pause?.until;
   if (!until) return false;
-  if (until === PAUSE_INDEFINITE) return true;
+  if (until === PAUSE_INDEFINITE || until === PAUSE_MEETING) return true;
   return until > now;
 }
 
 export function pauseRemainingMs(pause, now = Date.now()) {
   if (!isPaused(pause, now)) return 0;
-  if (pause.until === PAUSE_INDEFINITE) return Infinity;
+  if (pause.until === PAUSE_INDEFINITE || pause.until === PAUSE_MEETING) return Infinity;
   return pause.until - now;
+}
+
+// "Turn sign off now" during a meeting holds the sign off for that meeting
+// only. It is over once its tabs are gone, or a meeting opens in another tab —
+// so a forgotten hold can't keep the sign dark for the next meeting.
+export function meetingHoldIsOver(pause, meetingTabIds) {
+  if (pause?.until !== PAUSE_MEETING) return false;
+  const ids = meetingTabIds || [];
+  const held = new Set(pause.tabs || []);
+  return !ids.length || ids.some(id => !held.has(id));
 }
 
 // Human-readable pause status for the popup, or null when not paused.
 export function describePause(pause, now = Date.now()) {
   if (!isPaused(pause, now)) return null;
+  if (pause.until === PAUSE_MEETING) return "Paused · until this meeting ends";
   const rem = pauseRemainingMs(pause, now);
   if (rem === Infinity) return "Paused";
   const mins = Math.ceil(rem / 60000);
@@ -1112,6 +1145,14 @@ export function describePausedState(pause, detectedService, now = Date.now()) {
   if (!detectedService) return paused;
   const left = paused.startsWith("Paused · ") ? paused.slice("Paused · ".length) : "";
   return `${describeMeetingState("ON", detectedService)} · sign held off${left ? ` · ${left}` : ""}`;
+}
+
+// Label the popup's "Turn sign off now" button shows once the worker replies.
+// Names of targets that failed are on the health line above it.
+export function describeTurnOff(res) {
+  if (!res?.ok) return "Failed — try again";
+  if (res.failed) return "Failed — see above";
+  return res.total ? "Turned off ✓" : "No OFF address set";
 }
 
 // ---- permission pre-explain (U13) ---------------------------------------

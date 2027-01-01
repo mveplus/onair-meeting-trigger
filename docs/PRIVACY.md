@@ -40,7 +40,7 @@ To perform its single purpose, the extension checks whether browser tabs matchin
 - Meeting state is kept only as runtime state, except for the optional diagnostics log described below and a local list of which endpoints still need an OFF signal (internal IDs only, no meeting details), so a sign can be switched off after the browser was closed mid-meeting
 
 ## Diagnostics log (optional, off by default)
-If the user turns on **Enable debug logging**, the extension keeps a rolling log of up to 200 recent events (state changes, manual tests, the meeting service, per-endpoint results and errors) in the browser's local extension storage. It never leaves the device unless the user copies it (e.g. **Copy report**, which redacts credentials). Turning logging off stops recording.
+If the user turns on **Enable debug logging**, the extension keeps a rolling log of up to 200 recent events (state changes, manual tests and switch-offs, the meeting service, per-endpoint results and errors) in the browser's local extension storage. It never leaves the device unless the user copies it (e.g. **Copy report**, which redacts credentials). Turning logging off stops recording.
 
 ## Optional data in requests
 The extension may include in the requests it sends to user-configured endpoints:
@@ -56,7 +56,7 @@ This data is sent **only** to endpoints configured by the user and is not retain
 If an endpoint requires authentication (for example, the Home Assistant REST API or an AWS IoT cloud bridge), credentials or tokens are provided directly by the user.
 
 - Credentials are stored in the browser's **local** extension storage (`storage.local`) and are **not** synced to the user's browser account (Google or Firefox account).
-  Exception: an ntfy topic, a Telegram bot token or a Teams webhook address inside a URL, and anything typed into a webhook body, are part of the synced settings if browser sync is on. They are replaced in exports and reports.
+  Exception: an ntfy topic, a Telegram bot token or a Teams webhook address inside a URL, and anything typed into a webhook body, are part of the synced settings if browser sync is on. They are replaced in exports and reports (ntfy topics only where the server's name starts with `ntfy`).
 - Credentials are **excluded from exported settings files** by default; the user must explicitly opt in to include them.
 - The extension does not intercept, transmit, or reuse authentication data for any purpose other than calling the endpoints the user configured.
 

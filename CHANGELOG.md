@@ -8,17 +8,23 @@ auto-generated notes and the built `dist.zip`.
 ## [Unreleased]
 
 ### Added
-- Diagnostics: the Test ON / Test OFF buttons are logged, with a
-  **Manual tests** filter, and log lines show each target's own name.
+- Popup: **Turn sign off now** sends OFF to every target straight away, even
+  when the extension thinks the sign is already off. During a meeting it also
+  keeps the sign off until that meeting ends.
+- Diagnostics: the Test ON / Test OFF buttons and **Turn sign off now** are
+  logged, with a **Manual actions** filter, and log lines show each target's own name.
 
 ### Changed
-- **Copy report** and exports without secrets also replace ntfy topics,
+- The Google Meet home page left open in a tab no longer counts as a meeting.
+- **Copy report** and exports without secrets also replace ntfy topics (on
+  hosts whose name starts with `ntfy`),
   Telegram bot tokens, Teams webhook addresses and tokens in webhook bodies
   with `YOUR_…` placeholders. Re-enter them after importing.
 
 ### Fixed
 - The sign no longer stays on when the browser is closed (or crashes) during
-  a meeting: the next start switches it off. Broken since 0.8.2.
+  a meeting: the next start switches it off. Broken since 0.8.2. If another
+  browser is using the same sign by then, it may go dark for up to a minute.
 - An OFF that didn't reach a fire-once webhook is retried, and a target
   disabled during a meeting is switched off.
 - Microsoft Teams is detected at its current address,

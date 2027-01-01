@@ -13,7 +13,7 @@ extension/         The MV3 extension (this is what ships)
   manifest.json    MV3 manifest — `version` here is the source of truth for releases
   background.js    Service worker: tab detection + trigger dispatch
   shared.js        Pure helpers shared by background.js + options.js (no browser
-                   globals at import time — the only file the test suite imports)
+                   globals at import time)
   popup.{html,js}  Toolbar popup UI
   options.{html,js} Settings page (endpoints, sign config). options.html loads
                    options.js as `type="module"` so it can import shared.js.
@@ -91,7 +91,7 @@ docs/, resources/  Documentation and store assets
   reconcile mode and covers targets disabled mid-meeting; fire-once targets
   stop after an HTTP reply or `OWED_OFF_MAX_TRIES`.
 - **Diagnostics:** an opt-in ring buffer (`activityLog` in `storage.local`, cap
-  200, gated by the `debugLogs` toggle) records edge/reconcile/test/worker events with
+  200, gated by the `debugLogs` toggle) records edge/reconcile/test/manual/worker events with
   per-target outcomes (latency, error text, drift). The viewer is `diagnostics.html`
   + `diagnostics.js` — surfaced both as a DevTools panel (`devtools.js` →
   `devtools_page`) and via Options → "Open diagnostics" (a tab); it reads the log
@@ -106,7 +106,11 @@ docs/, resources/  Documentation and store assets
   edge/remediation — `summarizeDispatch` / `describeDispatchHealth`) and Pause
   controls. It paints first from a `localStorage` cache to avoid a flash. Pause lives in
   `chrome.storage.local` as `{ until }` (`PAUSE_INDEFINITE` or epoch-ms); while
-  paused, `tick()` forces OFF. Pure helpers: `isPaused`, `describePause`,
+  paused, `tick()` forces OFF. **Turn sign off now** (`TURN_OFF` →
+  `turnOffNow`) sends OFF to every target whatever the state; with a meeting
+  open it also stores `{ until: PAUSE_MEETING, tabs }`, which `currentPause`
+  drops once those tabs are gone or a meeting opens in another tab
+  (`meetingHoldIsOver`). Pure helpers: `isPaused`, `describePause`,
   `describeMeetingState`, `countEnabledTargets`.
 - **Settings saving is hybrid:** controls marked `.autosave` (services,
   trigger mode, icon, privacy), the timeout pills and the theme save instantly
@@ -161,6 +165,10 @@ docs/, resources/  Documentation and store assets
 ```bash
 npm test          # runs tests/*.test.js via Node's built-in runner (no deps)
 ```
+
+`shared.test.js` covers the pure logic; `background.test.js` runs the real
+worker against a mock `chrome` + `fetch` with time sped up, for anything that
+depends on event order, storage or a browser restart.
 
 ## Release process
 

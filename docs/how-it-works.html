@@ -565,7 +565,7 @@ footer a { color: inherit; }
 <span class="k">const</span> next = isPaused(pause) ? { ...OFF_STATE } : detected;
 
 <span class="k">if</span> (sameState(next, current)) {
-  <span class="k">if</span> (reason === <span class="s">"alarm"</span> &amp;&amp; !isPaused(pause)) <span class="k">await</span> reconcilePass(cfg, current);
+  <span class="k">if</span> (reason === <span class="s">"alarm"</span> || reason === <span class="s">"startup"</span>) <span class="k">await</span> reconcilePass(cfg, current);
   <span class="k">return</span>;
 }
 debounceTimer = setTimeout(<span class="k">async</span> () =&gt; {
@@ -587,7 +587,7 @@ debounceTimer = setTimeout(<span class="k">async</span> () =&gt; {
         <table>
           <thead><tr><th>Service</th><th>Built-in prefixes</th></tr></thead>
           <tbody>
-            <tr><td>Google Meet</td><td><code>https://meet.google.com/</code></td></tr>
+            <tr><td>Google Meet</td><td><code>https://meet.google.com/</code>, except the home page (<code>/</code> and <code>/landing</code>)</td></tr>
             <tr><td>Microsoft Teams</td><td><code>https://teams.cloud.microsoft/</code>, <code>https://teams.microsoft.com/</code>, <code>https://teams.live.com/</code></td></tr>
             <tr><td>Zoom</td><td><code>https://zoom.us/</code>, <code>https://app.zoom.us/</code>, and <code>/j/</code>, <code>/s/</code>, <code>/wc/</code> pages on any <code>*.zoom.us</code></td></tr>
             <tr><td>Custom (yours)</td><td>Any name plus a list of prefixes, e.g. <code>https://meet.jit.si/</code>. A prefix typed without a scheme gets <code>https://</code> added.</td></tr>
@@ -718,7 +718,7 @@ POST https://…/?thing=onair-sign&amp;mode=1
       <p class="prose"><code>resolveReconcile</code> clamps a policy to what the type supports. A hand-edited import can't put <code>verify</code> on an Ntfy hook. Defaults are <code>single</code> for listeners and webhooks and <code>verify</code> for the sign.</p>
 
       <h3>Two browsers, one sign</h3>
-      <p class="prose">OFF only means "no meeting in <em>this</em> browser". If your laptop is in a meeting and your desktop browser is idle, the desktop re-asserting OFF every minute would fight the laptop. So while a browser is OFF, the heartbeat holds (<code>heartbeatShouldFire</code>). It only sends OFF to a target this browser switched on and never confirmed off. Those are kept in <code>storage.local.owedOff</code>: sending ON adds the target, a delivered OFF removes it (<code>trackOwedOff</code>). The list is on disk, so if the browser is closed or crashes mid-meeting, the next start switches the sign off. Fire-once targets stop retrying after any HTTP reply or five tries, so a notification can't repeat forever.</p>
+      <p class="prose">OFF only means "no meeting in <em>this</em> browser". If your laptop is in a meeting and your desktop browser is idle, the desktop re-asserting OFF every minute would fight the laptop. So while a browser is OFF, the heartbeat holds (<code>heartbeatShouldFire</code>). It only sends OFF to a target this browser switched on and never confirmed off. Those are kept in <code>storage.local.owedOff</code>: sending ON adds the target, a delivered OFF removes it (<code>trackOwedOff</code>). The list is on disk, so if the browser is closed or crashes mid-meeting, the next start switches the sign off. If another browser has started using the sign by then, it goes dark until that browser's next heartbeat, a minute at most. Fire-once targets stop retrying after any HTTP reply or five tries, so a notification can't repeat forever.</p>
 <pre><span class="k">export function</span> heartbeatShouldFire(state, owed) {
   <span class="k">return</span> state === <span class="s">"ON"</span> || owed !== undefined;
 }</pre>
@@ -745,7 +745,7 @@ POST https://…/?thing=onair-sign&amp;mode=1
           <tbody>
             <tr><td><code>storage.sync</code></td><td><code>config</code></td><td>Services, trigger mode, targets, custom services, preferences. Credentials blanked. Chrome mirrors this to your browser account.</td></tr>
             <tr><td rowspan="5"><code>storage.local</code></td><td><code>secrets</code></td><td>Per-target tokens, passwords, secret headers and secret URLs, keyed by target id.</td></tr>
-            <tr><td><code>pause</code></td><td><code>{until}</code>: 0 = running, −1 = until resumed, otherwise epoch ms.</td></tr>
+            <tr><td><code>pause</code></td><td><code>{until}</code>: 0 = running, −1 = until resumed, −2 = until the meeting in <code>tabs</code> ends, otherwise epoch ms.</td></tr>
             <tr><td><code>owedOff</code></td><td>Targets switched ON and not yet confirmed OFF. On disk, so it outlives a closed browser.</td></tr>
             <tr><td><code>debugLogs</code>, <code>activityLog</code></td><td>The diagnostics switch and a ring buffer of at most 200 structured events.</td></tr>
             <tr><td><code>theme</code> etc.</td><td>Per-device UI preferences.</td></tr>
@@ -779,13 +779,13 @@ POST https://…/?thing=onair-sign&amp;mode=1
       <p class="kicker">Three surfaces, all plain HTML and ES modules that import <code>shared.js</code> for their text and logic.</p>
 
       <h3>Toolbar popup</h3>
-      <p class="prose">A status card in red (ON AIR), neutral (Off air) or paused, with the detected meeting. Below it is a health line built from <code>lastDispatch</code> by <code>describeDispatchHealth</code>, for example "✓ All 3 targets updated 2m ago" or which target failed and why. Pause buttons hold the sign OFF for an hour or until you resume. The popup paints first from a <code>localStorage</code> cache to avoid a flash while the worker wakes, then asks <code>GET_STATE</code> and listens for <code>STATE_CHANGED</code>.</p>
+      <p class="prose">A status card in red (ON AIR), neutral (Off air) or paused, with the detected meeting. Below it is a health line built from <code>lastDispatch</code> by <code>describeDispatchHealth</code>, for example "✓ All 3 targets updated 2m ago" or which target failed and why. <b>Turn sign off now</b> sends OFF to every target, even if the worker thinks the sign is already off; during a meeting it also holds the sign off until that meeting ends. Pause buttons hold it OFF for an hour or until you resume. The popup paints first from a <code>localStorage</code> cache to avoid a flash while the worker wakes, then asks <code>GET_STATE</code> and listens for <code>STATE_CHANGED</code>.</p>
 
       <h3>Settings page</h3>
       <p class="prose">Cards in order: Meeting detection, Targets, Preferences, Diagnostics, Backup &amp; restore. General controls save instantly. Target edits use a sticky save bar that appears only when <code>editsSignature()</code> differs from the saved baseline, and it names any site the browser will ask you to allow. On save, the page requests the missing host permissions (this has to be the first <code>await</code> of the click, because Firefox enforces the user gesture strictly), splits secrets, writes both storage areas, revokes origins no target uses any more, and sends <code>CONFIG_UPDATED</code>. All dynamic HTML goes through <code>esc()</code>.</p>
 
       <h3>Diagnostics and the DevTools panel</h3>
-      <p class="prose">One viewer, <code>diagnostics.html</code>, shown two ways: as a tab from Settings, and as an "ON-AIR" panel in DevTools registered by <code>devtools.js</code>. It reads <code>activityLog</code> directly from <code>storage.local</code> and live-updates through <code>storage.onChanged</code>, so it works even while the worker is asleep. Entries are turned into readable lines in <code>shared.js</code> (<code>describeLogEntry</code>, <code>logSeverity</code>) and can be filtered by changes, reconcile, worker or errors.</p>
+      <p class="prose">One viewer, <code>diagnostics.html</code>, shown two ways: as a tab from Settings, and as an "ON-AIR" panel in DevTools registered by <code>devtools.js</code>. It reads <code>activityLog</code> directly from <code>storage.local</code> and live-updates through <code>storage.onChanged</code>, so it works even while the worker is asleep. Entries are turned into readable lines in <code>shared.js</code> (<code>describeLogEntry</code>, <code>logSeverity</code>) and can be filtered by changes, manual actions, reconcile, worker or errors.</p>
 
       <h3>Messages between pages and the worker</h3>
       <div class="table-wrap">
@@ -795,6 +795,7 @@ POST https://…/?thing=onair-sign&amp;mode=1
             <tr><td><code>GET_STATE</code></td><td>popup</td><td>Returns <code>{state, service, detected, pause}</code>.</td></tr>
             <tr><td><code>STATE_CHANGED</code></td><td>worker → popup</td><td>Broadcast after an edge, pause or resume.</td></tr>
             <tr><td><code>SET_PAUSE</code> / <code>RESUME</code></td><td>popup</td><td>Writes <code>pause</code>, ticks and broadcasts.</td></tr>
+            <tr><td><code>TURN_OFF</code></td><td>popup</td><td>Sends OFF to every target now and returns how many failed. Holds the sign off if a meeting is open.</td></tr>
             <tr><td><code>TEST_TARGET</code></td><td>settings</td><td>Runs <code>dispatchTarget</code> for the given target and state and returns status, latency and route (local or cloud).</td></tr>
             <tr><td><code>CONFIG_UPDATED</code></td><td>settings</td><td>Drops the config cache and ticks so new settings apply now.</td></tr>
           </tbody>
@@ -810,7 +811,7 @@ POST https://…/?thing=onair-sign&amp;mode=1
         <div><code>extension/background.js</code><span class="lines">897 lines</span><p>Tab listeners, <code>tick()</code>, debounce, executors, retries, reconcile, persisted state, activity log, message handler.</p></div>
         <div><code>extension/shared.js</code><span class="lines">1,045 lines</span><p>All pure logic: matching, templating, clamping, secrets, reconcile rules, UI text. No browser globals at import time, so Node can test it.</p></div>
         <div><code>extension/options.html / options.js</code><span class="lines">1,375 lines JS</span><p>Settings UI: target cards, templates, permissions, save bar, import and export, Test buttons.</p></div>
-        <div><code>extension/popup.html / popup.js</code><span class="lines">204 lines JS</span><p>Status card, health line, pause controls.</p></div>
+        <div><code>extension/popup.html / popup.js</code><span class="lines">204 lines JS</span><p>Status card, health line, turn-off and pause controls.</p></div>
         <div><code>extension/diagnostics.html / .js</code><span class="lines">144 lines JS</span><p>Activity log viewer with filters.</p></div>
         <div><code>extension/devtools.html / .js</code><p>Registers the DevTools panel that hosts the diagnostics page.</p></div>
         <div><code>tests/*.test.js</code><p>Node built-in test runner specs for <code>shared.js</code> and the Firefox manifest. <code>npm test</code>, no dependencies.</p></div>
@@ -889,6 +890,7 @@ scripts/release.sh 0.8.4</pre>
     teams: ["https://teams.microsoft.com/", "https://teams.cloud.microsoft/", "https://teams.live.com/"],
     zoom: ["https://zoom.us/", "https://app.zoom.us/"]
   };
+  const IDLE_PATHS = { meet: /^\/(?:landing(?:\/.*)?)?$/ };
   function urlMatchesPrefix(url, prefix) {
     let u, p;
     try { u = new URL(url); p = new URL(prefix); } catch { return false; }
@@ -896,7 +898,7 @@ scripts/release.sh 0.8.4</pre>
   }
   function matchService(url) {
     for (const [key, prefixes] of Object.entries(URL_PREFIXES)) {
-      if (prefixes.some(p => urlMatchesPrefix(url, p))) return key;
+      if (prefixes.some(p => urlMatchesPrefix(url, p)) && !IDLE_PATHS[key]?.test(new URL(url).pathname)) return key;
     }
     return null;
   }
@@ -1102,7 +1104,7 @@ scripts/release.sh 0.8.4</pre>
     log("computeState", `detected ${label(detected)}${S.paused ? " · paused → forced OFF" : ""}`, "muted");
     if (same(next, S.current)) {
       log("tick", `same as current (${label(S.current)}) → no edge`, "muted");
-      if (reason === "alarm" && !S.paused) reconcilePass();
+      if (reason === "alarm") reconcilePass();
       render();
       return;
     }

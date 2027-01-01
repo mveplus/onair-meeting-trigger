@@ -20,6 +20,8 @@ import {
   applySecrets,
   extractSecrets,
   isPaused,
+  PAUSE_MEETING,
+  meetingHoldIsOver,
   resolveReconcile,
   migrateReconcile,
   parseDeviceMode,
@@ -366,21 +368,25 @@ async function computeState(cfg) {
     return svc ? { state: "ON", service: svc, url: t.url } : { state: "OFF", service: null, url: null };
   }
 
+  const [first] = await meetingTabs(cfg);
+  return first ? { state: "ON", service: first.service, url: first.url } : { ...OFF_STATE };
+}
+
+// Every open meeting tab, whatever the trigger mode.
+async function meetingTabs(cfg) {
   // P4: let Chrome filter to candidate tabs when every prefix can be a
   // match pattern; matchService below still has the final say.
   const patterns = serviceMatchPatterns(cfg);
-  if (patterns && !patterns.length) return { state: "OFF", service: null, url: null };
+  if (patterns && !patterns.length) return [];
   let tabs;
   try {
     tabs = await chrome.tabs.query(patterns ? { url: patterns } : {});
   } catch {
     tabs = await chrome.tabs.query({});
   }
-  for (const t of withoutClosingTabs(tabs, closing)) {
-    const svc = matchService(t.url || "", cfg);
-    if (svc) return { state: "ON", service: svc, url: t.url || null };
-  }
-  return { state: "OFF", service: null, url: null };
+  return withoutClosingTabs(tabs, closing)
+    .map(t => ({ id: t.id, url: t.url || null, service: matchService(t.url || "", cfg) }))
+    .filter(t => t.service);
 }
 
 function sameState(a, b) {
@@ -390,6 +396,22 @@ function sameState(a, b) {
 async function getPause() {
   const { pause } = await chrome.storage.local.get({ pause: { until: 0 } });
   return pause || { until: 0 };
+}
+
+// Like getPause, but first drops a "this meeting only" hold whose meeting is
+// over. Checked twice, a debounce apart, so a reload doesn't end it.
+async function currentPause(cfg) {
+  const pause = await getPause();
+  const over = async () => meetingHoldIsOver(pause, (await meetingTabs(cfg)).map(t => t.id));
+  if (!await over()) return pause;
+  await sleep(DEBOUNCE_MS);
+  if (!await over()) return pause;
+  const latest = await getPause();
+  if (latest.until !== PAUSE_MEETING) return latest; // changed while we waited
+  const cleared = { until: 0 };
+  await chrome.storage.local.set({ pause: cleared });
+  broadcastState(cleared);
+  return cleared;
 }
 
 // Tell any open popup the state/pause changed. Rejects (no receiver)
@@ -503,10 +525,10 @@ function buildAuthHeader(basicAuth) {
 }
 
 async function runHttpHookTarget(target, vars, timeoutSec, signal) {
-  if (!target?.enabled) return;
+  if (!target?.enabled) return { skipped: true };
 
   const urlTemplate = vars.state === "ON" ? target.onUrl : target.offUrl;
-  if (!urlTemplate) return;
+  if (!urlTemplate) return { skipped: true };
 
   // S1: substituted values are URL-encoded in the URL and JSON-escaped in
   // JSON bodies, so a crafted meeting link can't inject params/fields.
@@ -702,13 +724,13 @@ function singleIds(cfg) {
 // Edge dispatch: a genuine ON<->OFF transition fires EVERY enabled target
 // once, regardless of reconcile mode (that's the "single" fire, and also
 // the initial fire for verify/always).
-async function applySideEffects(next, cfg, reason = "") {
+async function applySideEffects(next, cfg, reason = "", kind = "edge") {
   const isOff = next.state === "OFF";
   if (isOff) offInFlight++;
-  try { await sendEdge(next, cfg, reason); } finally { if (isOff) offInFlight--; }
+  try { return await sendEdge(next, cfg, reason, kind); } finally { if (isOff) offInFlight--; }
 }
 
-async function sendEdge(next, cfg, reason) {
+async function sendEdge(next, cfg, reason, kind) {
   // R1: cancel the previous edge's in-flight requests and retries before
   // firing this one, so an older ON can't land after this OFF.
   edgeAbort.abort();
@@ -736,7 +758,31 @@ async function sendEdge(next, cfg, reason) {
   if (next.state === "OFF" && !signal.aborted) {
     await saveOwedOff(trackOwedOff(await loadOwedOff(), results, singleIds(cfg)));
   }
-  await logActivity({ kind: "edge", reason, to: next.state, service: next.service || "", targets: results });
+  await logActivity({ kind, reason, to: next.state, service: next.service || "", targets: results });
+  return results;
+}
+
+// Popup "Turn sign off now": send OFF to everything straight away, even if
+// this browser thinks the sign is already off. During a meeting it also holds
+// the sign off until that meeting ends, or the heartbeat would relight it.
+async function turnOffNow() {
+  const cfg = await getConfig();
+  await ensureCurrent();
+  let pause = await currentPause(cfg);
+  const open = await meetingTabs(cfg);
+  if (!isPaused(pause) && open.length) {
+    pause = { until: PAUSE_MEETING, tabs: open.map(t => t.id) };
+    await chrome.storage.local.set({ pause });
+  }
+  if (debounceTimer) clearTimeout(debounceTimer);
+  await commitCurrent(OFF_STATE);
+  broadcastState(pause);
+  // Include targets disabled while on: they still owe an OFF.
+  const owed = await loadOwedOff();
+  const targets = (cfg.targets || []).map(t => owed[t.id] === undefined ? t : { ...t, enabled: true });
+  const results = await applySideEffects({ ...OFF_STATE }, { ...cfg, targets }, "turn off button", "manual");
+  const { total, failed } = summarizeDispatch(results, "OFF");
+  return { ok: true, pause, total, failed: failed.length };
 }
 
 // One target's reconcile step on the heartbeat. `single` never re-fires;
@@ -797,7 +843,7 @@ async function reconcilePass(cfg, cur) {
 async function tick(reason = "") {
   debugLog("tick:start", reason);
   const cfg = await getConfig();
-  const pause = await getPause();
+  const pause = await currentPause(cfg);
   // Hydrate the last-applied state (once per worker) so a freshly-woken
   // worker compares against reality instead of the cold-start OFF default
   // (the fix for duplicate "in a meeting" pushes).
@@ -918,6 +964,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       cfgCache = null;
       await tick("config");
       sendResponse({ ok: true });
+      return;
+    }
+    if (msg?.type === "TURN_OFF") {
+      sendResponse(await turnOffNow());
       return;
     }
     if (msg?.type === "SET_PAUSE") {

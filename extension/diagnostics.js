@@ -24,7 +24,7 @@ function matchesFilter(entry, filter) {
   if (filter === "errors") return logSeverity(entry) === "error";
   if (filter === "worker") return entry.kind === "worker";
   if (filter === "reconcile") return entry.kind === "reconcile";
-  if (filter === "test") return entry.kind === "test";
+  if (filter === "manual") return entry.kind === "test" || entry.kind === "manual";
   if (filter === "change") return entry.kind === "edge";
   return true;
 }

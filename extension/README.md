@@ -26,6 +26,9 @@ smart plug, Home Assistant, a phone notification, or any HTTP endpoint.
   meeting it sees ("In Google Meet").
 - A health line answering "did it work?" — e.g. *✓ All 3 targets updated 2m
   ago*, or which target failed and why, with a link to the diagnostics log.
+- **Turn sign off now** — sends OFF to every target straight away, even if the
+  popup already says *Off air*. During a meeting the sign then stays off until
+  that meeting ends; the next one lights it as usual.
 - **Pause 1 hour** / **Pause indefinitely** — holds the sign OFF without
   touching settings. While paused: **Resume** or **Extend 1h**.
 - **Settings** opens the settings page.
@@ -159,7 +162,7 @@ Defaults: ON-AIR sign → verify; everything else → fire once.
 
 MV3 suspends the service worker, so live console logs are unreliable. Turn
 on **Enable debug logging** (Settings → Diagnostics) to keep a rolling log of
-state changes, heartbeat checks, manual tests and worker restarts, with per-target outcome,
+state changes, heartbeat checks, manual tests and switch-offs, and worker restarts, with per-target outcome,
 HTTP status, latency and error text.
 
 Open it via **Open diagnostics…** or the **ON-AIR** panel in the browser's DevTools (F12).
