@@ -27,6 +27,7 @@ scripts/           Release tooling (build-zip.sh, release.sh, gen-build-info.sh,
 VERSION            Mirror of manifest version, bumped by release.sh
 .claude/skills/release/  Release checklist skill (cut → watch CI → store results)
 CHANGELOG.md       Keep-a-Changelog history; [Unreleased] collects merged PRs
+TODO.md            Open bugs, ideas and decisions — start here for what's next
 docs/, resources/  Documentation and store assets
 ```
 
