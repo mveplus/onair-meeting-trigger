@@ -7,6 +7,8 @@ auto-generated notes and the built `dist.zip`.
 
 ## [Unreleased]
 
+## [0.9.0] — 2027-01-01
+
 ### Added
 - Popup: **Turn sign off now** sends OFF to every target straight away, even
   when the extension thinks the sign is already off. During a meeting it also
@@ -230,7 +232,8 @@ auto-generated notes and the built `dist.zip`.
 ### Fixed
 - Dark-theme coverage; settings inputs containing quotes (0.1.9).
 
-[Unreleased]: https://github.com/mveplus/onair-meeting-trigger/compare/v0.8.3...HEAD
+[Unreleased]: https://github.com/mveplus/onair-meeting-trigger/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/mveplus/onair-meeting-trigger/compare/v0.8.3...v0.9.0
 [0.8.3]: https://github.com/mveplus/onair-meeting-trigger/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/mveplus/onair-meeting-trigger/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/mveplus/onair-meeting-trigger/compare/v0.8.0...v0.8.1
