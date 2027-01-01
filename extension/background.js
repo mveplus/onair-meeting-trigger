@@ -30,7 +30,8 @@ import {
   isRelevantTabUpdate,
   withoutClosingTabs,
   heartbeatShouldFire,
-  trackOffFailures,
+  trackOwedOff,
+  oweOff,
   serviceMatchPatterns,
   targetDisplayName,
   summarizeDispatch,
@@ -140,23 +141,22 @@ async function recordDispatch(results, to) {
   }
 }
 
-// Targets whose last OFF didn't land (see heartbeatShouldFire). Kept in
-// storage.session so it survives the worker/event page being unloaded.
-const OFF_FAILED_KEY = "offFailed";
+// Targets we switched ON and haven't confirmed OFF (see trackOwedOff). Kept
+// in storage.local, not session: it must outlive the browser being closed.
+const OWED_OFF_KEY = "owedOff";
 
-async function loadOffFailed() {
+async function loadOwedOff() {
   try {
-    const got = await stateStore().get({ [OFF_FAILED_KEY]: {} });
-    return got[OFF_FAILED_KEY] || {};
+    const got = await chrome.storage.local.get({ [OWED_OFF_KEY]: {} });
+    return got[OWED_OFF_KEY] || {};
   } catch {
     return {};
   }
 }
 
-async function recordOffFailures(results, state) {
+async function saveOwedOff(next) {
   try {
-    const next = trackOffFailures(await loadOffFailed(), results, state);
-    await stateStore().set({ [OFF_FAILED_KEY]: next });
+    await chrome.storage.local.set({ [OWED_OFF_KEY]: next });
   } catch {
     // best effort
   }
@@ -665,10 +665,50 @@ async function dispatchTarget(t, vars, timeoutSec, signal) {
   return { id: t.id, type: t.type, name: targetDisplayName(t), ...res, ms: Date.now() - t0 };
 }
 
+// Send OFF to each target that still owes one — whatever its reconcile mode,
+// and even if it was disabled while the meeting was running.
+// Skipped while another OFF is in flight, so a heartbeat landing at that
+// moment can't send a second "meeting ended" notification.
+let offInFlight = 0;
+
+async function settleOwedOff(cfg) {
+  if (offInFlight) return;
+  offInFlight++;
+  try { await sendOwedOff(cfg); } finally { offInFlight--; }
+}
+
+async function sendOwedOff(cfg) {
+  const owed = await loadOwedOff();
+  if (!Object.keys(owed).length) return;
+  const targets = (cfg.targets || []).filter(t => heartbeatShouldFire("OFF", owed[t.id]));
+  const signal = edgeAbort.signal;
+  const vars = makeVars(OFF_STATE, cfg);
+  const timeoutSec = clampTimeoutSec(cfg.timeoutSec, 3);
+  const results = (await Promise.allSettled(targets.map(t =>
+    dispatchTarget({ ...t, enabled: true }, vars, timeoutSec, signal).then(r => ({ ...r, action: "owed-off" }))
+  ))).map(r => r.value).filter(Boolean);
+  if (signal.aborted) return; // a newer edge owns the ledger now
+  const ids = new Set(targets.map(t => t.id));
+  const known = Object.fromEntries(Object.entries(owed).filter(([id]) => ids.has(id))); // forget removed targets
+  await saveOwedOff(trackOwedOff(known, results, singleIds(cfg)));
+  await recordDispatch(results, "OFF");
+  if (results.length) await logActivity({ kind: "reconcile", reason: "left on", to: "OFF", service: "", targets: results });
+}
+
+function singleIds(cfg) {
+  return new Set((cfg.targets || []).filter(t => resolveReconcile(t) === "single").map(t => t.id));
+}
+
 // Edge dispatch: a genuine ON<->OFF transition fires EVERY enabled target
 // once, regardless of reconcile mode (that's the "single" fire, and also
 // the initial fire for verify/always).
 async function applySideEffects(next, cfg, reason = "") {
+  const isOff = next.state === "OFF";
+  if (isOff) offInFlight++;
+  try { await sendEdge(next, cfg, reason); } finally { if (isOff) offInFlight--; }
+}
+
+async function sendEdge(next, cfg, reason) {
   // R1: cancel the previous edge's in-flight requests and retries before
   // firing this one, so an older ON can't land after this OFF.
   edgeAbort.abort();
@@ -680,6 +720,11 @@ async function applySideEffects(next, cfg, reason = "") {
   const vars = makeVars(next, cfg);
   const timeoutSec = clampTimeoutSec(cfg.timeoutSec, 3);
 
+  // Written before sending: if the browser dies mid-request we still know.
+  if (next.state === "ON") {
+    await saveOwedOff(oweOff(await loadOwedOff(), (cfg.targets || []).filter(t => t?.enabled).map(t => t.id)));
+  }
+
   const jobs = [];
   for (const t of cfg.targets || []) {
     if (!t?.enabled) continue;
@@ -688,7 +733,9 @@ async function applySideEffects(next, cfg, reason = "") {
   const results = (await Promise.allSettled(jobs)).map(r => r.value).filter(Boolean);
   await iconJob;
   await recordDispatch(results, next.state);
-  await recordOffFailures(results, next.state);
+  if (next.state === "OFF" && !signal.aborted) {
+    await saveOwedOff(trackOwedOff(await loadOwedOff(), results, singleIds(cfg)));
+  }
   await logActivity({ kind: "edge", reason, to: next.state, service: next.service || "", targets: results });
 }
 
@@ -697,14 +744,9 @@ async function applySideEffects(next, cfg, reason = "") {
 // only on drift (iotHybrid via /api/status or the cloud shadow). Returns a
 // log-friendly record;
 // `noop:true` means nothing was sent.
-async function reconcileTarget(t, vars, timeoutSec, signal, offFailed = {}) {
+async function reconcileTarget(t, vars, timeoutSec, signal) {
   const mode = resolveReconcile(t);
   if (mode === "single") return { id: t.id, type: t.type, action: "skip", noop: true };
-  // No meeting here and our OFF landed: the sign may belong to another
-  // browser's meeting — don't switch it off under it.
-  if (!heartbeatShouldFire(vars.state, offFailed[t.id])) {
-    return { id: t.id, type: t.type, action: "hold", noop: true };
-  }
 
   if (mode === "always") {
     const r = await dispatchTarget(t, vars, timeoutSec, signal);
@@ -730,19 +772,20 @@ async function reconcileTarget(t, vars, timeoutSec, signal, offFailed = {}) {
 // the desired state without re-firing notification targets. Runs under
 // the current edge's signal, so a new edge also cancels a stale reassert.
 async function reconcilePass(cfg, cur) {
+  // No meeting here: only settle what we owe. Otherwise the sign may belong
+  // to another browser's meeting — don't switch it off under it.
+  if (cur.state === "OFF") return settleOwedOff(cfg);
   const signal = edgeAbort.signal;
   const vars = makeVars(cur, cfg);
   const timeoutSec = clampTimeoutSec(cfg.timeoutSec, 3);
-  const offFailed = cur.state === "OFF" ? await loadOffFailed() : {};
   const jobs = [];
   for (const t of cfg.targets || []) {
     if (!t?.enabled) continue;
     if (resolveReconcile(t) === "single") continue;
-    jobs.push(reconcileTarget(t, vars, timeoutSec, signal, offFailed));
+    jobs.push(reconcileTarget(t, vars, timeoutSec, signal));
   }
   if (!jobs.length) return;
   const results = (await Promise.allSettled(jobs)).map(r => r.value).filter(Boolean);
-  if (cur.state === "OFF") await recordOffFailures(results, "OFF");
   // Only log when something actually fired, so the log stays a signal of
   // remediations rather than a per-minute heartbeat of no-ops.
   if (results.some(r => r && !r.noop)) {
@@ -771,8 +814,9 @@ async function tick(reason = "") {
     await commitCurrent(next);
     debugLog("tick:same", current.state, current.service);
     // Reconcile only on the heartbeat alarm (never per tab event) so we
-    // don't hammer device status endpoints, and never while paused.
-    if (reason === "alarm" && !isPaused(pause)) await reconcilePass(cfg, current);
+    // don't hammer device status endpoints — plus browser start, to switch
+    // off anything the last session left on. Paused counts as OFF.
+    if (reason === "alarm" || reason === "startup") await reconcilePass(cfg, current);
     return;
   }
 
@@ -858,6 +902,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const target = { ...(msg.target || {}), enabled: true };
       const vars = { state: msg.state === "ON" ? "ON" : "OFF", service: "test", url: "", ts: Date.now() };
       const r = await dispatchTarget(target, vars, clampTimeoutSec(msg.timeoutSec, 3), new AbortController().signal);
+      await logActivity({ kind: "test", reason: "test button", to: vars.state, targets: [r] });
       sendResponse({ ok: r.ok === true, status: r.status || 0, error: r.error || "", via: r.via || "", ms: r.ms, skipped: !!r.skipped });
       return;
     }

@@ -377,7 +377,7 @@ footer a { color: inherit; }
           <rect class="box-hot" x="314" y="164" width="326" height="30" rx="4"/>
           <text class="t-mono" x="326" y="184">applySideEffects() → dispatchTarget() ×N</text>
           <rect class="box" x="314" y="202" width="326" height="30" rx="4"/>
-          <text class="t-mono" x="326" y="222">reconcilePass()  (alarm only)</text>
+          <text class="t-mono" x="326" y="222">reconcilePass()  (alarm · browser start)</text>
           <rect class="box" x="314" y="240" width="326" height="30" rx="4"/>
           <text class="t-mono" x="326" y="260">callUrl(): timeout · retry · AbortController</text>
           <text class="t-mono" x="314" y="296">onMessage: GET_STATE · TEST_TARGET · SET_PAUSE …</text>
@@ -397,11 +397,11 @@ footer a { color: inherit; }
           <text class="t-mono" x="433" y="466">secrets · pause</text>
           <text class="t-mono" x="433" y="482">activityLog</text>
           <text class="t-mono" x="433" y="498">debugLogs</text>
+          <text class="t-mono" x="433" y="514">owedOff</text>
           <rect class="box" x="544" y="424" width="112" height="104" rx="6"/>
           <text class="t-head" x="556" y="446">session</text>
           <text class="t-mono" x="556" y="466">runtimeState</text>
           <text class="t-mono" x="556" y="482">lastDispatch</text>
-          <text class="t-mono" x="556" y="498">offFailed</text>
 
           <!-- Targets -->
           <rect class="grp" x="706" y="14" width="262" height="532" rx="8"/>
@@ -555,8 +555,8 @@ footer a { color: inherit; }
           <p>The in-memory <code>current</code> is updated and written to <code>storage.session</code> under <code>runtimeState</code>. It only writes when something changed.</p></div></li>
         <li><div><b>Fire every enabled target once.</b> <span class="file">applySideEffects → dispatchTarget</span>
           <p>The previous edge's <code>AbortController</code> is aborted first, so a slow retrying ON can never land after this OFF. The toolbar icon is updated in parallel. Template variables are built once (<code>{state} {service} {url} {ts}</code>) and each target runs through its executor concurrently with <code>Promise.allSettled</code>.</p></div></li>
-        <li><div><b>Record the outcome.</b> <span class="file">recordDispatch · recordOffFailures · logActivity</span>
-          <p>A summary goes to <code>storage.session.lastDispatch</code> for the popup's health line ("✓ All 3 targets updated 2m ago"). Targets whose OFF failed are remembered in <code>offFailed</code>. If diagnostics are on, a structured entry with per-target latency and errors is appended to the activity log.</p></div></li>
+        <li><div><b>Record the outcome.</b> <span class="file">recordDispatch · trackOwedOff · logActivity</span>
+          <p>A summary goes to <code>storage.session.lastDispatch</code> for the popup's health line ("✓ All 3 targets updated 2m ago"). Every target sent ON is listed in <code>storage.local.owedOff</code> beforehand and leaves the list only once an OFF is delivered. If diagnostics are on, a structured entry with per-target latency and errors is appended to the activity log.</p></div></li>
         <li><div><b>Tell the popup.</b> <span class="file">broadcastState</span>
           <p>A <code>STATE_CHANGED</code> message updates an open popup. If no popup is open the send rejects, and that rejection is expected and ignored.</p></div></li>
       </ol>
@@ -588,8 +588,8 @@ debounceTimer = setTimeout(<span class="k">async</span> () =&gt; {
           <thead><tr><th>Service</th><th>Built-in prefixes</th></tr></thead>
           <tbody>
             <tr><td>Google Meet</td><td><code>https://meet.google.com/</code></td></tr>
-            <tr><td>Microsoft Teams</td><td><code>https://teams.microsoft.com/</code></td></tr>
-            <tr><td>Zoom</td><td><code>https://zoom.us/</code>, <code>https://app.zoom.us/</code></td></tr>
+            <tr><td>Microsoft Teams</td><td><code>https://teams.cloud.microsoft/</code>, <code>https://teams.microsoft.com/</code>, <code>https://teams.live.com/</code></td></tr>
+            <tr><td>Zoom</td><td><code>https://zoom.us/</code>, <code>https://app.zoom.us/</code>, and <code>/j/</code>, <code>/s/</code>, <code>/wc/</code> pages on any <code>*.zoom.us</code></td></tr>
             <tr><td>Custom (yours)</td><td>Any name plus a list of prefixes, e.g. <code>https://meet.jit.si/</code>. A prefix typed without a scheme gets <code>https://</code> added.</td></tr>
           </tbody>
         </table>
@@ -718,9 +718,9 @@ POST https://…/?thing=onair-sign&amp;mode=1
       <p class="prose"><code>resolveReconcile</code> clamps a policy to what the type supports. A hand-edited import can't put <code>verify</code> on an Ntfy hook. Defaults are <code>single</code> for listeners and webhooks and <code>verify</code> for the sign.</p>
 
       <h3>Two browsers, one sign</h3>
-      <p class="prose">OFF only means "no meeting in <em>this</em> browser". If your laptop is in a meeting and your desktop browser is idle, the desktop re-asserting OFF every minute would fight the laptop. So while a browser is OFF, the heartbeat holds (<code>heartbeatShouldFire</code>). It only retries a target whose own OFF failed. Those targets are tracked in <code>storage.session.offFailed</code> by <code>trackOffFailures</code>: a failed OFF adds the target, a delivered OFF removes it, and a new ON edge clears the list.</p>
-<pre><span class="k">export function</span> heartbeatShouldFire(state, offFailed) {
-  <span class="k">return</span> state === <span class="s">"ON"</span> || offFailed === <span class="k">true</span>;
+      <p class="prose">OFF only means "no meeting in <em>this</em> browser". If your laptop is in a meeting and your desktop browser is idle, the desktop re-asserting OFF every minute would fight the laptop. So while a browser is OFF, the heartbeat holds (<code>heartbeatShouldFire</code>). It only sends OFF to a target this browser switched on and never confirmed off. Those are kept in <code>storage.local.owedOff</code>: sending ON adds the target, a delivered OFF removes it (<code>trackOwedOff</code>). The list is on disk, so if the browser is closed or crashes mid-meeting, the next start switches the sign off. Fire-once targets stop retrying after any HTTP reply or five tries, so a notification can't repeat forever.</p>
+<pre><span class="k">export function</span> heartbeatShouldFire(state, owed) {
+  <span class="k">return</span> state === <span class="s">"ON"</span> || owed !== undefined;
 }</pre>
 
       <h3>Edge cancellation</h3>
@@ -744,13 +744,13 @@ POST https://…/?thing=onair-sign&amp;mode=1
           <thead><tr><th>Area</th><th>Key</th><th>Contents</th></tr></thead>
           <tbody>
             <tr><td><code>storage.sync</code></td><td><code>config</code></td><td>Services, trigger mode, targets, custom services, preferences. Credentials blanked. Chrome mirrors this to your browser account.</td></tr>
-            <tr><td rowspan="4"><code>storage.local</code></td><td><code>secrets</code></td><td>Per-target tokens, passwords, secret headers and secret URLs, keyed by target id.</td></tr>
+            <tr><td rowspan="5"><code>storage.local</code></td><td><code>secrets</code></td><td>Per-target tokens, passwords, secret headers and secret URLs, keyed by target id.</td></tr>
             <tr><td><code>pause</code></td><td><code>{until}</code>: 0 = running, −1 = until resumed, otherwise epoch ms.</td></tr>
+            <tr><td><code>owedOff</code></td><td>Targets switched ON and not yet confirmed OFF. On disk, so it outlives a closed browser.</td></tr>
             <tr><td><code>debugLogs</code>, <code>activityLog</code></td><td>The diagnostics switch and a ring buffer of at most 200 structured events.</td></tr>
             <tr><td><code>theme</code> etc.</td><td>Per-device UI preferences.</td></tr>
-            <tr><td rowspan="3"><code>storage.session</code></td><td><code>runtimeState</code></td><td>Last applied <code>{state, service, url}</code>. Survives worker restarts; cleared when the browser closes.</td></tr>
+            <tr><td rowspan="2"><code>storage.session</code></td><td><code>runtimeState</code></td><td>Last applied <code>{state, service, url}</code>. Survives worker restarts; cleared when the browser closes.</td></tr>
             <tr><td><code>lastDispatch</code></td><td>Summary of the last send, for the popup health line.</td></tr>
-            <tr><td><code>offFailed</code></td><td>Targets whose OFF didn't land, for the heartbeat retry.</td></tr>
           </tbody>
         </table>
       </div>
@@ -762,7 +762,7 @@ POST https://…/?thing=onair-sign&amp;mode=1
         <li><b>Headers</b> whose name matches <code>auth|token|key|secret|cookie|session|passw</code>, such as <code>Authorization</code>, <code>X-Api-Key</code> or <code>Cookie</code>.</li>
         <li><b>URLs that are themselves keys:</b> userinfo (<code>user:pass@</code>), query parameters like <code>token</code>, <code>api_key</code> or <code>sig</code>, and known webhook shapes for Home Assistant, Slack, Discord and IFTTT.</li>
       </ul>
-      <p class="prose">If <code>loadConfig</code> finds a secret in synced storage (for example, from an older version), it moves it to local storage and rewrites the synced copy. Exports run through <code>redactSecrets</code> unless you tick "Include secrets", and imports list every host the imported targets would contact before they are applied.</p>
+      <p class="prose">If <code>loadConfig</code> finds a secret in synced storage (for example, from an older version), it moves it to local storage and rewrites the synced copy. Exports run through <code>redactSecrets</code> unless you tick "Include secrets", and so does <b>Copy report</b>. It also swaps ntfy topics, Telegram bot tokens, Teams webhook paths and tokens in webhook bodies for <code>YOUR_…</code> placeholders. When importing, every host the imported targets would contact is listed before they are applied.</p>
 
       <h3>Other guard rails</h3>
       <ul>
@@ -886,7 +886,7 @@ scripts/release.sh 0.8.4</pre>
   // ---- ports of the shared.js helpers the demos need --------------------
   const URL_PREFIXES = {
     meet: ["https://meet.google.com/"],
-    teams: ["https://teams.microsoft.com/"],
+    teams: ["https://teams.microsoft.com/", "https://teams.cloud.microsoft/", "https://teams.live.com/"],
     zoom: ["https://zoom.us/", "https://app.zoom.us/"]
   };
   function urlMatchesPrefix(url, prefix) {
@@ -959,7 +959,7 @@ scripts/release.sh 0.8.4</pre>
     tabs: [{ id: 1, url: SAMPLE.other }], active: 1, nextId: 2,
     mode: "ANY_TAB", privacy: false, paused: false,
     current: { ...OFF }, stored: null, awake: true,
-    sign: { mode: 0, online: true }, plug: false, pushes: [], totalPushes: 0, offFailed: {},
+    sign: { mode: 0, online: true }, plug: false, pushes: [], totalPushes: 0, owedOff: {},
     timer: null, t0: performance.now(), auto: null
   };
 
@@ -1017,39 +1017,50 @@ scripts/release.sh 0.8.4</pre>
     return { ok: true, line: `GET https://ntfy.sh/YOUR_TOPIC/publish?title=${v.state === "ON" ? "ON-AIR" : "OFF-AIR"}… → 200${dup ? "  ← duplicate push!" : ""}` };
   }
 
-  function trackOffFailures(results, state) {
-    if (state === "ON") { S.offFailed = {}; return; }
+  function trackOwedOff(results) {
     for (const r of results) {
-      if (r.noop) continue;
-      if (r.ok === false) S.offFailed[r.id] = true;
-      else if (r.ok === true) delete S.offFailed[r.id];
+      if (r.ok === true) delete S.owedOff[r.id];
+      else S.owedOff[r.id] = (S.owedOff[r.id] || 0) + 1;
     }
+  }
+
+  // OFF here: send OFF only to targets we switched on and never confirmed off.
+  function settleOwedOff() {
+    const results = [];
+    for (const t of TARGETS) {
+      if (S.owedOff[t.id] === undefined) {
+        log("settleOwedOff", `${t.name}: no OFF owed → hold (another browser may own the sign)`, "muted");
+        continue;
+      }
+      const r = fire(t, vars(S.current), "owed-off");
+      log("settleOwedOff", `${t.name}: still owes an OFF → send it. ${r.line}`, r.ok ? "ok" : "fail");
+      results.push({ id: t.id, ok: r.ok });
+    }
+    trackOwedOff(results);
   }
 
   function applySideEffects(next, reason) {
     log("applySideEffects", `EDGE → ${label(next)}  (reason: ${reason}); aborting previous edge's requests`, "edge");
     const v = vars(next);
     log("makeVars", `{state:"${v.state}", service:"${v.service}", url:"${v.url}"}`, "muted");
+    if (next.state === "ON") for (const t of TARGETS) S.owedOff[t.id] = 0;
     const results = TARGETS.map(t => {
       const r = fire(t, v, "edge");
       log("dispatchTarget", `${t.name}: ${r.line}`, r.ok ? "ok" : "fail");
       return { id: t.id, ok: r.ok };
     });
-    trackOffFailures(results, next.state);
-    if (Object.keys(S.offFailed).length) log("recordOffFailures", `offFailed = ${JSON.stringify(S.offFailed)}`, "muted");
+    if (next.state === "OFF") trackOwedOff(results);
+    if (Object.keys(S.owedOff).length) log("owedOff", `owedOff = ${JSON.stringify(S.owedOff)}`, "muted");
     log("broadcastState", "STATE_CHANGED → popup", "muted");
   }
 
   function reconcilePass() {
     const cur = S.current;
     log("reconcilePass", `state ${label(cur)}: checking targets by policy`);
+    if (cur.state === "OFF") return settleOwedOff();
     const results = [];
     for (const t of TARGETS) {
       if (t.reconcile === "single") { log("reconcileTarget", `${t.name}: single → skip`, "muted"); continue; }
-      if (!(cur.state === "ON" || S.offFailed[t.id] === true)) {
-        log("reconcileTarget", `${t.name}: OFF here and our OFF landed → hold (another browser may own the sign)`, "muted");
-        continue;
-      }
       const v = vars(cur);
       if (t.reconcile === "always") {
         const r = fire(t, v, "reassert");
@@ -1072,7 +1083,6 @@ scripts/release.sh 0.8.4</pre>
         results.push({ id: t.id, noop: true });
       }
     }
-    if (cur.state === "OFF") trackOffFailures(results, "OFF");
   }
 
   function tick(reason) {
@@ -1154,7 +1164,7 @@ scripts/release.sh 0.8.4</pre>
     $("sim_mem").innerHTML =
       `<div>current (module variable) = <span>${esc(S.awake ? label(S.current) : "lost while suspended")}</span></div>` +
       `<div>storage.session.runtimeState = <span>${esc(S.stored ? label(S.stored) : "(empty)")}</span></div>` +
-      `<div>storage.session.offFailed = <span>${esc(JSON.stringify(S.offFailed))}</span></div>`;
+      `<div>storage.local.owedOff = <span>${esc(JSON.stringify(S.owedOff))}</span></div>`;
   }
 
   // ---- wiring ------------------------------------------------------------

@@ -159,11 +159,12 @@ Defaults: ON-AIR sign → verify; everything else → fire once.
 
 MV3 suspends the service worker, so live console logs are unreliable. Turn
 on **Enable debug logging** (Settings → Diagnostics) to keep a rolling log of
-state changes, heartbeat checks and worker restarts, with per-target outcome,
+state changes, heartbeat checks, manual tests and worker restarts, with per-target outcome,
 HTTP status, latency and error text.
 
 Open it via **Open diagnostics…** or the **ON-AIR** panel in the browser's DevTools (F12).
-**Copy report** bundles the log with your redacted settings for a bug report.
+**Copy report** bundles the log with your settings for a bug report; tokens,
+passwords and ntfy topics are replaced first.
 
 ---
 

@@ -7,6 +7,24 @@ auto-generated notes and the built `dist.zip`.
 
 ## [Unreleased]
 
+### Added
+- Diagnostics: the Test ON / Test OFF buttons are logged, with a
+  **Manual tests** filter, and log lines show each target's own name.
+
+### Changed
+- **Copy report** and exports without secrets also replace ntfy topics,
+  Telegram bot tokens, Teams webhook addresses and tokens in webhook bodies
+  with `YOUR_…` placeholders. Re-enter them after importing.
+
+### Fixed
+- The sign no longer stays on when the browser is closed (or crashes) during
+  a meeting: the next start switches it off. Broken since 0.8.2.
+- An OFF that didn't reach a fire-once webhook is retried, and a target
+  disabled during a meeting is switched off.
+- Microsoft Teams is detected at its current address,
+  `teams.cloud.microsoft`, and at `teams.live.com`; Zoom meetings are
+  detected on company and regional addresses such as `us02web.zoom.us`.
+
 ## [0.8.3] — 2026-10-17
 
 ### Changed
