@@ -16,7 +16,7 @@ const clone = v => (v === undefined ? v : structuredClone(v));
 
 const MEET = { id: 1, windowId: 1, url: "https://meet.google.com/abc-defg-hij" };
 const MEET_2 = { id: 2, windowId: 1, url: "https://meet.google.com/xyz-abcd-efg" };
-const MEET_HOME = { id: 3, windowId: 1, url: "https://meet.google.com/landing" };
+const MEET_HOME = { id: 3, windowId: 1, url: "https://meet.google.com/home?pli=1" };
 const SIGN = { id: "sign", type: "iotHybrid", enabled: true, localBase: "http://sign", modeOn: 1, modeOff: 0, reconcile: "verify" };
 const HOOK = { id: "hook", type: "httpHook", enabled: true, onUrl: "http://hook/on", offUrl: "http://hook/off", reconcile: "single" };
 const SIGN_ON = "http://sign/api/set?state=1", SIGN_OFF = "http://sign/api/set?state=0";

@@ -15,7 +15,8 @@ auto-generated notes and the built `dist.zip`.
   logged, with a **Manual actions** filter, and log lines show each target's own name.
 
 ### Changed
-- The Google Meet home page left open in a tab no longer counts as a meeting.
+- Google Meet: only meeting links (`abc-defg-hij`) count as a meeting, not the
+  Meet home page left open in a tab.
 - **Copy report** and exports without secrets also replace ntfy topics (on
   hosts whose name starts with `ntfy`),
   Telegram bot tokens, Teams webhook addresses and tokens in webhook bodies

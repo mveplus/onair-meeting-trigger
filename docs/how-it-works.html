@@ -587,7 +587,7 @@ debounceTimer = setTimeout(<span class="k">async</span> () =&gt; {
         <table>
           <thead><tr><th>Service</th><th>Built-in prefixes</th></tr></thead>
           <tbody>
-            <tr><td>Google Meet</td><td><code>https://meet.google.com/</code>, except the home page (<code>/</code> and <code>/landing</code>)</td></tr>
+            <tr><td>Google Meet</td><td><code>https://meet.google.com/</code> followed by a meeting code (<code>abc-defg-hij</code>) or <code>lookup/</code> and a nickname. The home page doesn't count.</td></tr>
             <tr><td>Microsoft Teams</td><td><code>https://teams.cloud.microsoft/</code>, <code>https://teams.microsoft.com/</code>, <code>https://teams.live.com/</code></td></tr>
             <tr><td>Zoom</td><td><code>https://zoom.us/</code>, <code>https://app.zoom.us/</code>, and <code>/j/</code>, <code>/s/</code>, <code>/wc/</code> pages on any <code>*.zoom.us</code></td></tr>
             <tr><td>Custom (yours)</td><td>Any name plus a list of prefixes, e.g. <code>https://meet.jit.si/</code>. A prefix typed without a scheme gets <code>https://</code> added.</td></tr>
@@ -890,7 +890,7 @@ scripts/release.sh 0.8.4</pre>
     teams: ["https://teams.microsoft.com/", "https://teams.cloud.microsoft/", "https://teams.live.com/"],
     zoom: ["https://zoom.us/", "https://app.zoom.us/"]
   };
-  const IDLE_PATHS = { meet: /^\/(?:landing(?:\/.*)?)?$/ };
+  const MEETING_PATHS = { meet: /^\/(?:[a-z]{3}-?[a-z]{4}-?[a-z]{3}|lookup\/[^/]+)\/?$/i };
   function urlMatchesPrefix(url, prefix) {
     let u, p;
     try { u = new URL(url); p = new URL(prefix); } catch { return false; }
@@ -898,7 +898,7 @@ scripts/release.sh 0.8.4</pre>
   }
   function matchService(url) {
     for (const [key, prefixes] of Object.entries(URL_PREFIXES)) {
-      if (prefixes.some(p => urlMatchesPrefix(url, p)) && !IDLE_PATHS[key]?.test(new URL(url).pathname)) return key;
+      if (prefixes.some(p => urlMatchesPrefix(url, p)) && (!MEETING_PATHS[key] || MEETING_PATHS[key].test(new URL(url).pathname))) return key;
     }
     return null;
   }

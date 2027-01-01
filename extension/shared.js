@@ -24,11 +24,11 @@ export const URL_PREFIXES = {
   zoom: ["https://zoom.us/", "https://app.zoom.us/", "https://*.zoom.us/j/", "https://*.zoom.us/s/", "https://*.zoom.us/wc/"]
 };
 
-// Pages on a service's address that are never a meeting, such as the Meet home
-// page left open in a tab. A list of exceptions rather than of meeting links:
-// a link format we don't know should still light the sign.
-const IDLE_PATHS = {
-  meet: /^\/(?:landing(?:\/.*)?)?$/
+// Where a service's other pages share its address, the paths that are meetings.
+// Meet: a meeting code (abc-defg-hij, hyphens optional) or a /lookup/ nickname.
+// Its home page moves around (/, /landing, /home), so don't list that instead.
+const MEETING_PATHS = {
+  meet: /^\/(?:[a-z]{3}-?[a-z]{4}-?[a-z]{3}|lookup\/[^/]+)\/?$/i
 };
 
 // LED "mode" values understood by the firmware / cloud bridge.
@@ -426,7 +426,7 @@ export function normalizePrefixes(prefixes) {
 
 export function getServiceMatchers(cfg) {
   const builtIns = Object.entries(URL_PREFIXES)
-    .map(([key, prefixes]) => ({ key, prefixes, idle: IDLE_PATHS[key], enabled: !!cfg?.services?.[key] }))
+    .map(([key, prefixes]) => ({ key, prefixes, paths: MEETING_PATHS[key], enabled: !!cfg?.services?.[key] }))
     .filter(s => s.enabled);
 
   const custom = (cfg?.customServices || [])
@@ -472,7 +472,7 @@ export function matchService(url, cfg) {
   if (!url) return null;
   for (const svc of getServiceMatchers(cfg)) {
     if (!svc.prefixes.some(p => urlMatchesPrefix(url, p))) continue;
-    if (svc.idle?.test(new URL(url).pathname)) continue;
+    if (svc.paths && !svc.paths.test(new URL(url).pathname)) continue;
     return svc.key;
   }
   return null;

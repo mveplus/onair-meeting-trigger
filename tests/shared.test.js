@@ -128,7 +128,7 @@ describe("basic helpers", () => {
       services: { meet: true, teams: false, zoom: true },
       customServices: [{ name: "webex", enabled: true, prefixes: ["https://example.webex.com/"] }]
     };
-    assert.equal(matchService("https://meet.google.com/abc", cfg), "meet");
+    assert.equal(matchService("https://meet.google.com/abc-defg-hij", cfg), "meet");
     assert.equal(matchService("https://teams.microsoft.com/x", cfg), null); // disabled
     assert.equal(matchService("https://app.zoom.us/wc/123", cfg), "zoom");
     assert.equal(matchService("https://example.webex.com/m/9", cfg), "webex");
@@ -1229,12 +1229,12 @@ describe("redaction of secrets embedded in URLs and bodies", () => {
 });
 
 describe("idle Meet page and Turn sign off now", () => {
-  test("the Meet home page is not a meeting; anything else on the host is", () => {
+  test("only Meet links with a meeting code or nickname are meetings", () => {
     const cfg = { services: { meet: true } };
-    for (const p of ["", "?authuser=1", "landing", "landing?authuser=0&pli=1", "landing/"]) {
+    for (const p of ["", "?authuser=1", "landing", "landing?authuser=0&pli=1", "landing/", "home?pli=1", "home", "new", "tel/abc-defg-hij"]) {
       assert.equal(matchService(`https://meet.google.com/${p}`, cfg), null, p);
     }
-    for (const p of ["abc-defg-hij", "abc-defg-hij?authuser=1", "lookup/team-standup", "landing-party"]) {
+    for (const p of ["abc-defg-hij", "abc-defg-hij?authuser=1", "abcdefghij", "ABC-defg-hij/", "lookup/team-standup"]) {
       assert.equal(matchService(`https://meet.google.com/${p}`, cfg), "meet", p);
     }
   });
